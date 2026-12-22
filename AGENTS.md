@@ -29,10 +29,13 @@ installing dependencies. Execute when the user requests an action.
 python scripts/seismicx_dataset.py check-deps
 python scripts/seismicx_dataset.py install-mseedindex
 python scripts/seismicx_dataset.py convert-waveforms --input <raw_waveforms> --output-dir work/mseed
-python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite --reset
+python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite
 python scripts/seismicx_dataset.py normalize-labels --input <catalog_or_annotations> --output work/labels.canonical.json
 python scripts/seismicx_dataset.py make-hdf5 event --catalog work/labels.canonical.json --mseed-index-db work/waveform.sqlite --output release/seismicx_event.h5 --license-file DATA_LICENSE --unit counts
-python scripts/seismicx_dataset.py make-hdf5 continuous --waveform-input work/mseed --station-csv stations.csv --output release/seismicx_continuous.h5 --license-file DATA_LICENSE --unit counts --split-interval hour
+# For large archives first select a bounded window using actual NSLC codes and UTC times.
+mkdir -p work/selected
+python scripts/seismicx_dataset.py query-mseed --db work/waveform.sqlite --network SC --station L0997 --location 00 --channel 'BH?' --starttime 2026-12-01T00:00:00Z --endtime 2026-12-01T00:01:00Z --output work/selected/window.mseed
+python scripts/seismicx_dataset.py make-hdf5 continuous --waveform-input work/selected --station-csv stations.csv --output release/seismicx_continuous.h5 --license-file DATA_LICENSE --unit counts --split-interval hour
 python scripts/seismicx_dataset.py build-hdf5-index --h5 "release/seismicx_*.h5" --db release/dataset_index.sqlite --reset
 python scripts/seismicx_dataset.py example-dataloader --h5 "release/seismicx_*.h5" --index-db release/dataset_index.sqlite --n-samples 3
 python scripts/seismicx_dataset.py package-dataset --h5 'release/seismicx_*.h5'

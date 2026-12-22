@@ -16,7 +16,7 @@ without an explicit skill name.
 ```bash
 python scripts/seismicx_dataset.py install-mseedindex
 python scripts/seismicx_dataset.py convert-waveforms --input <raw_waveforms> --output-dir work/mseed
-python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite --reset
+python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite
 ```
 
 - For labels and event datasets:
@@ -29,7 +29,10 @@ python scripts/seismicx_dataset.py make-hdf5 event --catalog work/labels.canonic
 - For continuous waveform datasets:
 
 ```bash
-python scripts/seismicx_dataset.py make-hdf5 continuous --waveform-input work/mseed --station-csv stations.csv --output release/seismicx_continuous.h5 --license-file DATA_LICENSE --unit counts --split-interval hour
+# For large archives first select a bounded window using actual NSLC codes and UTC times.
+mkdir -p work/selected
+python scripts/seismicx_dataset.py query-mseed --db work/waveform.sqlite --network SC --station L0997 --location 00 --channel 'BH?' --starttime 2026-12-01T00:00:00Z --endtime 2026-12-01T00:01:00Z --output work/selected/window.mseed
+python scripts/seismicx_dataset.py make-hdf5 continuous --waveform-input work/selected --station-csv stations.csv --output release/seismicx_continuous.h5 --license-file DATA_LICENSE --unit counts --split-interval hour
 ```
 
 - For reading and smoke testing:

@@ -1,6 +1,6 @@
 ---
 name: seismicx-dataset
-description: Build and validate seismological AI datasets, or answer questions about how to create, organize, label, quality-mark, and read earthquake or continuous waveform datasets. Use for waveform conversion, EarthScope mseedindex, catalog normalization, standardized HDF5 and JSON releases, dataset SQLite indexes, dataloaders, and dataset-making guidance in OpenCode, Claude Code, or Codex.
+description: Build, validate and read earthquake or continuous waveform datasets. Use for seismic dataset questions, 海量波形检索与截取, EarthScope mseedindex, catalog normalization, labels, quality flags, HDF5 and JSON releases, SQLite indexes and dataloaders in DeepSeek Harness, OpenCode, Claude Code or Codex.
 ---
 
 # SeismicX Dataset
@@ -26,6 +26,12 @@ Distinguish draft requirements, this profile's implementation choices, and
 scientific recommendations.
 
 ## First steps for production
+
+In DeepSeek Harness and other agents, resolve scripts/, references/ and
+assets/ relative to this SKILL.md. Keep the data project as the working
+directory. In the examples below replace scripts/seismicx_dataset.py with
+the absolute path to that script in the loaded bundle. Resolve data paths
+against the project and write work/ and release/ there.
 
 1. Inspect waveform paths, catalogs, station metadata, indexes and intended
    use. Select event or continuous mode with the user when it is unclear.

@@ -6,7 +6,7 @@ SeismicX Dataset Skill helps an AI coding agent build standardized
 seismological AI datasets from waveform files, miniSEED archives, earthquake
 catalogs, phase-pick annotations, and continuous waveform directories.
 
-It is designed for OpenCode, Codex, Claude Code, and other agents that can read
+It is designed for DeepSeek Harness (DSH), OpenCode, Codex, Claude Code, and other agents that can read
 Markdown instructions and run local scripts.
 
 It also answers questions about preparing seismological datasets, choosing a
@@ -16,6 +16,39 @@ of 《测震人工智能数据集制作方法》. The v3 writer supports named d
 layers (--data-group data_001), documented relative JSON times and C.1
 quality/measurement vectors. Event-only --metadata-only is an explicit
 interpretation of §6.1. See references/standard_hdf5_schema.md for mixed files.
+
+## DeepSeek Harness
+
+Install the complete repository as a directory skill. Choose **one** location.
+For a single project, run these commands from the data project root:
+
+```bash
+mkdir -p .dsh/skills
+git clone https://github.com/cangyeone/seismicx-dataset-skill.git .dsh/skills/seismicx-dataset
+python .dsh/skills/seismicx-dataset/scripts/seismicx_dataset.py check-deps
+```
+
+For all projects under the same user account:
+
+```bash
+mkdir -p ~/.dsh/skills
+git clone https://github.com/cangyeone/seismicx-dataset-skill.git ~/.dsh/skills/seismicx-dataset
+python ~/.dsh/skills/seismicx-dataset/scripts/seismicx_dataset.py check-deps
+```
+
+Open your data project in Harness. With the
+[filesystem skill provider](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.zh.md)
+enabled, look for `seismicx-dataset` in the skill list. The project copy takes
+precedence. Keep `SKILL.md` directly inside `seismicx-dataset/` alongside
+`scripts/`, `assets/` and `references/`. Update an existing checkout with
+`git -C .dsh/skills/seismicx-dataset pull --ff-only` (adjust the path for a user install).
+
+Example request in Harness:
+
+```text
+请使用 seismicx-dataset，复用 work/waveform.sqlite，按目录中的发震时刻提取前 60 秒、后 180 秒的波形。
+先核对一个事件的台站、通道和时间覆盖，再批量制作事件数据集。保留缺测和多来源标注。
+```
 
 ## Install In Any Agent Tool
 
@@ -113,8 +146,8 @@ When you ask an agent to use this skill, it should:
 2. Ask whether you want an event-style dataset or a continuous waveform dataset
    if the directory does not make that clear.
 3. Convert waveform files to miniSEED when needed.
-4. Build an EarthScope `mseedindex` SQLite database for miniSEED waveform
-   search and reading.
+4. Reuse or build an EarthScope `mseedindex` SQLite database. For large
+   archives, query this index before extracting any waveform windows.
 5. Infer and normalize earthquake catalogs or phase-pick labels into canonical
    JSON.
 6. Write a standardized SeismicX HDF5 dataset.
@@ -241,17 +274,22 @@ python scripts/seismicx_dataset.py check-deps
 python scripts/seismicx_dataset.py install-mseedindex
 ```
 
-Convert waveforms and build a miniSEED index:
+### Large waveform archives
+
+Run these examples from the repository root or use the absolute script path
+from your data project. Skip conversion for existing miniSEED archives.
+Reuse a current `waveform.sqlite`. To add data, index the new files into the
+same database. The `--reset` option deletes the existing index.
 
 ```bash
-python scripts/seismicx_dataset.py convert-waveforms --input <raw_waveforms> --output-dir work/mseed
-python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite --reset
+python scripts/seismicx_dataset.py convert-waveforms --input raw_waveforms --output-dir work/mseed --strict
+python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite
 ```
 
 Normalize labels:
 
 ```bash
-python scripts/seismicx_dataset.py normalize-labels --input <catalog_or_annotations> --output work/labels.canonical.json
+python scripts/seismicx_dataset.py normalize-labels --input catalog.json --output work/labels.canonical.json
 ```
 
 Build an event dataset:
@@ -260,16 +298,26 @@ Build an event dataset:
 python scripts/seismicx_dataset.py make-hdf5 event --catalog work/labels.canonical.json --mseed-index-db work/waveform.sqlite --output release/seismicx_event.h5 --license-file DATA_LICENSE --unit counts
 ```
 
-Build a continuous dataset:
+For continuous data, select a station and UTC window first. Replace the
+example codes and times with values covered by your archive. Omit `--output`
+to preview matches. Use a fresh staging directory for each batch.
 
 ```bash
-python scripts/seismicx_dataset.py make-hdf5 continuous --waveform-input work/mseed --station-csv stations.csv --output release/seismicx_continuous.h5 --split-interval hour --license-file DATA_LICENSE --unit counts
+mkdir -p work/selected
+python scripts/seismicx_dataset.py query-mseed --db work/waveform.sqlite \
+  --network SC --station L0997 --location 00 --channel 'BH?' \
+  --starttime 2026-12-01T00:00:00Z --endtime 2026-12-01T00:01:00Z \
+  --output work/selected/window.mseed
+python scripts/seismicx_dataset.py make-hdf5 continuous --waveform-input work/selected --station-csv stations.csv --output release/seismicx_continuous.h5 --split-interval hour --license-file DATA_LICENSE --unit counts
 ```
 
 Add `--catalog work/labels.canonical.json` to attach continuous labels, or
 `--trace-quality` to either mode for a full-channel gap/overlap quality sequence.
 
-Index and test the generated HDF5 dataset:
+The [waveform database](references/mseedindex_workflow.md) points to original
+miniSEED files. Keep them accessible. The reader opens matching files in full
+and trims them in memory. Use bounded batches. For training, index and test
+the finished HDF5 files with a separate `dataset_index.sqlite`:
 
 ```bash
 python scripts/seismicx_dataset.py build-hdf5-index --h5 "release/seismicx_*.h5" --db release/dataset_index.sqlite --reset

@@ -26,6 +26,7 @@ For a single project, run these commands from the data project root:
 mkdir -p .dsh/skills
 git clone https://github.com/cangyeone/seismicx-dataset-skill.git .dsh/skills/seismicx-dataset
 python .dsh/skills/seismicx-dataset/scripts/seismicx_dataset.py check-deps
+python .dsh/skills/seismicx-dataset/scripts/seismicx_dataset.py install-mseedindex
 ```
 
 For all projects under the same user account:
@@ -34,7 +35,12 @@ For all projects under the same user account:
 mkdir -p ~/.dsh/skills
 git clone https://github.com/cangyeone/seismicx-dataset-skill.git ~/.dsh/skills/seismicx-dataset
 python ~/.dsh/skills/seismicx-dataset/scripts/seismicx_dataset.py check-deps
+python ~/.dsh/skills/seismicx-dataset/scripts/seismicx_dataset.py install-mseedindex
 ```
+
+The first dependency check can report a missing mseedindex binary. The last
+command builds it from the bundled source using a C compiler and make.
+For guidance-only questions you can skip both Python commands.
 
 Open your data project in Harness. With the
 [filesystem skill provider](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-filesystem/README.zh.md)

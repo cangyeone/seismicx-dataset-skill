@@ -44,7 +44,7 @@ python scripts/seismicx_dataset.py validate-hdf5 --h5 'release/seismicx_*.h5' --
 ## Reference Routing
 
 - `references/standard_hdf5_schema.md` for HDF5 hierarchy and required field
-  names under the 2026-08-31 revision draft, including separate D.1/D.2 samples.
+  names under the 2026-12-01 revision draft, including separate D.1/D.2 samples.
 - `references/catalog_normalization.md` for unknown earthquake catalog and
   annotation formats.
 - `references/mseedindex_workflow.md` for EarthScope `mseedindex`, waveform

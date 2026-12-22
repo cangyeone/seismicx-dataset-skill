@@ -1,4 +1,4 @@
-"""HDF5 profile and release validation for the 2026-08-31 revision draft."""
+"""HDF5 profile and release validation for the 2026-12-01 revision draft."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import numbers
 from pathlib import Path
 
 
-STANDARD_REVISION = "2026-08-31-draft"
+STANDARD_REVISION = "2026-12-01-draft"
 MAX_STRING_BYTES = 65535
-ROOT_REQUIRED = {"name": "str", "version": "str", "license": "str", "md5": "str"}
+ROOT_REQUIRED = {"name": "str", "version": "str"}
 STATION_REQUIRED = {
     "type": "str", "station_id": "str", "station_longitude_deg": "float",
     "station_latitude_deg": "float", "station_elevation_m": "float", "station_depth_m": "float",
@@ -29,7 +29,9 @@ EVENT_REQUIRED = {
 }
 CONTINUOUS_REQUIRED = {"type": "str", "event_id": "str"}
 QUALITY_REQUIRED = {"type": "str", "trace_quality": "str", "sample_rate": "float", "start_time": "time"}
-LABEL_NUMERIC = {"phase_name_prob", "phase_name_snr"}
+EXTRA_LABELS = ("phase_arrival_uncertainty_sec", "weight", "travel_time_residual_sec",
+                "amplitude", "amplitude_period_sec")
+LABEL_NUMERIC = {"phase_name_prob", "phase_name_snr", *EXTRA_LABELS}
 LIST_FIELDS = {
     "agency", "author", "annotation_types", "annotation_counts", "station_channel_list", "orientation",
     "source_magnitude_type", "source_magnitude", "source_magnitude_error", "source_moment",
@@ -38,7 +40,7 @@ LIST_FIELDS = {
 STRING_LIST_FIELDS = {"agency", "author", "annotation_types", "station_channel_list", "source_magnitude_type"}
 INTEGER_FIELDS = {"seg_id", "num_of_seg", "num_stations", "num_events", "num_phases_used", "num_stations_used"}
 FLOAT_FIELDS = {
-    "source_origintime_err", "source_origintime_ref", "source_longitude_deg", "source_latitude_deg",
+    "source_origintime_err", "source_longitude_deg", "source_latitude_deg",
     "source_depth_km", "max_azimuthal_gap_deg", "station_azimuth_uniformity", "min_epicentral_dist_km",
     "max_epicentral_dist_km", "horizontal_uncertainty_major_km", "horizontal_uncertainty_minor_km",
     "horizontal_uncertainty_azimuth", "vertical_uncertainty_km", "residual_mean_sec", "location_rms_sec",
@@ -198,7 +200,35 @@ def export_metadata(h5):
                 out["values"] = json_value(obj[()])
         return out
 
-    return node(h5)
+    result = node(h5)
+    result["license_file"] = {"name": "LICENSE", "path": "LICENSE"}
+    return result
+
+
+def waveform_index(metadata):
+    """Resolve section 6.3 identifiers without assuming that HDF5 keys are IDs."""
+    def walk(node, path, ids):
+        attrs = node["attributes"]
+        kind = attrs.get("type")
+        if kind == "event":
+            ids = (attrs["event_id"],)
+        elif kind == "station" and ids:
+            ids += (attrs["station_id"],)
+        elif kind == "channel":
+            ids += (attrs["station_channel_id"],)
+        elif kind == "trace" and "seg_id" in attrs and "trace_quality" not in attrs:
+            if len(ids) != 3:
+                raise ValueError(f"Incomplete waveform hierarchy at {path}")
+            yield (*ids, attrs["seg_id"]), path
+        for name, child in node.get("children", {}).items():
+            yield from walk(child, f"{path}/{name}", ids)
+
+    paths = {}
+    for key, path in walk(metadata, "", ()):
+        if key in paths:
+            raise ValueError(f"Ambiguous waveform index: {key}")
+        paths[key] = path
+    return paths
 
 
 def file_md5(path):
@@ -211,11 +241,10 @@ def file_md5(path):
 
 def write_checksums(directory):
     directory = Path(directory)
-    files = sorted(p for p in directory.rglob("*") if p.is_file() and p.name not in {"checksums.md5", "md5sum.txt"})
+    files = sorted(p for p in directory.rglob("*") if p.is_file() and p != directory / "checksums.md5")
     lines = [f"{file_md5(p)}  {p.relative_to(directory).as_posix()}" for p in files]
     text = "\n".join(lines) + "\n"
-    for name in ("checksums.md5", "md5sum.txt"):
-        (directory / name).write_text(text, encoding="utf-8")
+    (directory / "checksums.md5").write_text(text, encoding="utf-8")
 
 
 def write_release_sidecars(output_h5):
@@ -286,16 +315,24 @@ def validate_hdf5(path, release=False):
     try:
         with h5py.File(path, "r") as h5:
             check_attrs(h5, ROOT_REQUIRED)
-            if h5.attrs.get("license") != "LICENSE":
-                error(h5, "license must reference LICENSE")
+            if "license" in h5.attrs or "md5" in h5.attrs:
+                error(h5, "obsolete A.1 license/md5 attributes; use separate release files")
             if h5.attrs.get("standard_revision") != STANDARD_REVISION:
                 error(h5, f"expected profile revision {STANDARD_REVISION}; migrate legacy files before validation")
-            for name in ("information", "data"):
+            if not any(isinstance(g, h5py.Group) and g.attrs.get("type") == "data" for g in h5.values()):
+                error(h5, "missing data layer")
+            for name in ("information",):
                 if name not in h5 or not isinstance(h5[name], h5py.Group) or h5[name].attrs.get("type") != name:
                     error(h5, f"missing or invalid /{name} group")
             mode = h5.attrs.get("dataset_mode")
-            if mode not in {"event", "continuous"}:
-                error(h5, "dataset_mode must be event or continuous")
+            if mode not in {"event", "continuous", "mixed"}:
+                error(h5, "dataset_mode must be event, continuous or mixed")
+            sample_modes = []
+            metadata_only = h5.attrs.get("waveform_policy") == "omitted"
+            if metadata_only and mode != "event":
+                error(h5, "waveform omission requires event mode")
+            if metadata_only:
+                warnings.append("Waveforms omitted under draft 6.1; review 5.1 before distribution")
             events, station_ids, phase_counts, trace_count = [], set(), {}, [0]
 
             def visit(_, obj):
@@ -307,17 +344,27 @@ def validate_hdf5(path, release=False):
                 if kind not in {"trace", "label"} and not is_group:
                     error(obj, "expected a group")
                     return
+                if kind == "data" and obj.parent.name != "/" and obj.parent.attrs.get("type") != "data":
+                    error(obj, "data layers must be at root or nested under data")
                 if kind == "event":
-                    check_attrs(obj, CONTINUOUS_REQUIRED if mode == "continuous" else EVENT_REQUIRED)
+                    sample_mode = obj.attrs.get("sample_mode") if mode == "mixed" else mode
+                    if sample_mode not in {"event", "continuous"}:
+                        error(obj, "mixed datasets require sample_mode=event or continuous")
+                    sample_modes.append(sample_mode)
+                    check_attrs(obj, CONTINUOUS_REQUIRED if sample_mode == "continuous" else EVENT_REQUIRED)
                     if obj.parent.attrs.get("type") != "data":
                         error(obj, "sample must be under a data group")
                     events.append(str(obj.attrs.get("event_id")))
                     sample_traces = []
                     obj.visititems(lambda _, child: sample_traces.append(child.name) if isinstance(child, h5py.Dataset)
                                    and child.attrs.get("type") == "trace" and "trace_quality" not in child.attrs else None)
-                    if not sample_traces:
+                    if metadata_only and not any(child.attrs.get("type") == "station" for child in obj.values()):
+                        error(obj, "metadata-only event requires station metadata")
+                    if not sample_traces and not metadata_only:
                         error(obj, "sample contains no waveform segments")
-                    if mode == "event":
+                    if sample_mode == "event":
+                        if obj.attrs.get("source_origintime_err", math.nan) < 0:
+                            error(obj, "negative source_origintime_err")
                         mags = obj.attrs.get("source_magnitude", [])
                         types = obj.attrs.get("source_magnitude_type", [])
                         if len(np.atleast_1d(mags)) != len(np.atleast_1d(types)):
@@ -339,8 +386,8 @@ def validate_hdf5(path, release=False):
                         if plane_err.size and plane_err.shape != plane.shape:
                             error(obj, "source_fault_plane_err must align with source_fault_plane")
                         moment = np.asarray(obj.attrs.get("source_moment", []))
-                        if moment.size and moment.shape not in {(6,), (3, 3)}:
-                            error(obj, "source_moment must contain six components or a 3x3 matrix")
+                        if moment.size and moment.shape != (6,):
+                            error(obj, "source_moment must contain six components in Mrr,Mtt,Mff,Mrt,Mrf,Mtf order")
                         origin = str(obj.attrs.get("source_origintime", "none"))
                         if origin != "none":
                             try:
@@ -377,7 +424,7 @@ def validate_hdf5(path, release=False):
                         channel_start = epoch(obj.attrs.get("start_time", 0))
                         channel_end_value = obj.attrs.get("end_time", "none")
                         channel_end = max(segment_end(ds) for ds in ordered) if channel_end_value == "none" else epoch(channel_end_value)
-                        if channel_start > epoch(ordered[0].attrs["seg_start_time"]) + 1e-6 or channel_end < max(segment_end(ds) for ds in ordered) - 1e-6 or channel_end < channel_start:
+                        if abs(channel_start - epoch(ordered[0].attrs["seg_start_time"])) > 1e-6 or abs(channel_end - max(segment_end(ds) for ds in ordered)) > 1e-6 or channel_end < channel_start:
                             error(obj, "channel bounds contradict waveform segments")
                     channel_id = obj.attrs.get("station_channel_id")
                     if "station_channel_list" in obj.parent.parent.attrs and channel_id not in obj.parent.parent.attrs["station_channel_list"]:
@@ -441,6 +488,8 @@ def validate_hdf5(path, release=False):
                     if is_group:
                         if obj.parent.attrs.get("type") != "station":
                             error(obj, "label group must be under station")
+                        if "phase_name" not in obj:
+                            error(obj, "missing required phase_name vector")
                         lengths = {len(ds) for ds in obj.values() if isinstance(ds, h5py.Dataset) and ds.ndim == 1}
                         if len(lengths) > 1:
                             error(obj, "label vectors must have equal lengths")
@@ -452,6 +501,12 @@ def validate_hdf5(path, release=False):
                     elif obj.name.rsplit("/", 1)[-1] in LABEL_NUMERIC:
                         if obj.dtype != np.dtype("float64"):
                             error(obj, "numeric labels must be float64")
+                        if obj.dtype.kind != "f":
+                            return
+                        if np.isinf(obj[()]).any():
+                            error(obj, "infinite numeric label")
+                        if obj.name.endswith(("/phase_arrival_uncertainty_sec", "/amplitude_period_sec")) and np.any(obj[()] < 0):
+                            error(obj, "negative uncertainty or period")
                         if obj.name.endswith("/phase_name_prob") and np.any((obj[()] < 0) | (obj[()] > 1)):
                             error(obj, "phase probability outside [0, 1]")
                     elif h5py.check_string_dtype(obj.dtype) is None:
@@ -474,23 +529,25 @@ def validate_hdf5(path, release=False):
             h5.visititems(visit)
             if len(events) != len(set(events)):
                 error(h5, "duplicate event_id")
-            if not events or not trace_count[0]:
+            if metadata_only and trace_count[0]:
+                error(h5, "omitted waveform policy conflicts with trace data")
+            if not events or (not metadata_only and not trace_count[0]):
                 error(h5, "dataset must contain samples and waveform data")
             if "num_stations" in h5.attrs and h5.attrs["num_stations"] != len(station_ids):
                 error(h5, "num_stations disagrees with station metadata")
-            if "num_events" in h5.attrs and h5.attrs["num_events"] != (len(events) if mode == "event" else 0):
+            if "num_events" in h5.attrs and h5.attrs["num_events"] != sample_modes.count("event"):
                 error(h5, "num_events counts earthquake events, not continuous windows")
             types = list(h5.attrs.get("annotation_types", []))
             counts = list(h5.attrs.get("annotation_counts", []))
             if "annotation_types" in h5.attrs and "annotation_counts" in h5.attrs and (len(types) != len(counts) or dict(zip(types, counts)) != phase_counts):
                 error(h5, "annotation types/counts disagree with labels")
             expected_json = export_metadata(h5)
-            checksum_name = str(h5.attrs.get("md5", "md5sum.txt"))
+            waveform_index(expected_json)
             if release and "file_size" in h5.attrs and json_value(h5.attrs["file_size"]) != "none" and json_value(h5.attrs["file_size"]) != f"{path.stat().st_size} bytes":
                 error(h5, "file_size is not the finalized HDF5 size")
         if release:
             sidecar = path.with_suffix(".json")
-            if mode == "continuous" or sidecar.exists():
+            if mode in {"continuous", "mixed"} or sidecar.exists():
                 if not sidecar.exists():
                     errors.append("Continuous dataset requires a hierarchical JSON sidecar")
                 else:
@@ -500,15 +557,10 @@ def validate_hdf5(path, release=False):
             license_path = path.parent / "LICENSE"
             if not license_path.exists() or not license_path.read_text(encoding="utf-8").strip() or "Dataset license should be provided" in license_path.read_text(encoding="utf-8"):
                 errors.append("A data-owner-supplied non-placeholder LICENSE is required")
-            if checksum_name not in {"checksums.md5", "md5sum.txt"}:
-                errors.append("Unsupported checksum filename")
-            manifest = path.parent / checksum_name
+            manifest = path.parent / "checksums.md5"
             if not manifest.exists():
                 errors.append("Missing checksum manifest")
             else:
-                mirror = path.parent / ("checksums.md5" if checksum_name == "md5sum.txt" else "md5sum.txt")
-                if not mirror.exists() or mirror.read_bytes() != manifest.read_bytes():
-                    errors.append("The profile requires identical checksums.md5 and md5sum.txt manifests")
                 recorded = {}
                 for line in manifest.read_text(encoding="utf-8").splitlines():
                     digest, name = line.split("  ", 1)
@@ -518,7 +570,7 @@ def validate_hdf5(path, release=False):
                     elif file_md5(target) != digest:
                         errors.append(f"Checksum mismatch: {name}")
                     recorded[name] = digest
-                expected = {p.relative_to(path.parent).as_posix() for p in path.parent.rglob("*") if p.is_file() and p.name not in {"checksums.md5", "md5sum.txt"}}
+                expected = {p.relative_to(path.parent).as_posix() for p in path.parent.rglob("*") if p.is_file() and p != manifest}
                 if set(recorded) != expected:
                     errors.append("Checksums must cover all release files except checksum manifests themselves")
     except (ValueError, TypeError, KeyError, OSError) as exc:

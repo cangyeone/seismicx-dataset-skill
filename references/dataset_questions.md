@@ -3,7 +3,7 @@
 Use this reference for explanations, planning and troubleshooting. Answer in
 the user's language and adapt depth to their question. A how-to question is
 not permission to build files or install tools. For exact field requirements,
-consult standard_hdf5_schema.md; it summarizes the supplied 2026-08-31 draft.
+consult standard_hdf5_schema.md; it summarizes the supplied 2026-12-01 draft.
 
 ## How do I make a seismological dataset?
 
@@ -36,13 +36,21 @@ by this draft.
 
 ## What is the minimum input? Can I work without labels?
 
-Need readable waveforms, their network/station/channel/timing identifiers,
+For waveform releases, supply readable waveforms, their network/station/channel/timing identifiers,
 and a data-owner-supplied license for a completed release. Station location,
 elevation and depth fields must exist, but unknown numerical values can be
 NaN and must be disclosed. Continuous data may have empty label vectors.
 For origin-window extraction, event data needs a resolved origin/reference
 time and matching station codes. Unknown events, coordinates, magnitudes,
 or picks must not be fabricated. Unlabeled is not automatically noise.
+
+## Can the two sample types coexist? Can waveforms be omitted?
+
+Section 5.5 allows both. Use separate builds or the mixed profile in the
+schema reference. Continuous samples require JSON. Under 6.1 the HDF5 file
+remains mandatory even if records are omitted. Use --metadata-only for explicit
+event catalog releases, noting the tension with 5.1. No waveform loader can
+return samples from an empty waveform group.
 
 ## Which files should I prepare?
 
@@ -115,9 +123,8 @@ make those choices explicitly while preserving validity masks.
 
 HDF5 with required attributes and hierarchy, hierarchical JSON for continuous
 data, independent UTF-8 LICENSE, and checksums covering all other released
-files. StationXML is optional. This draft mentions both md5sum.txt and
-checksums.md5; the tool writes identical manifests under both names and
-excludes the manifests themselves from recursive hashing.
+files. StationXML is optional. Section 6.6 recommends checksums.md5. The profile
+excludes only the manifest itself. Table A.1 omits license and md5.
 
 Run package-dataset after adding SQLite, StationXML or run notes, then run
 validate-hdf5 --release. Errors fail validation; allowed missing metadata is
@@ -133,7 +140,7 @@ quality, correctness of all annotations, response metadata, or ownership rights.
 | Quality timeline rejects a channel | Sampling rates, time-grid alignment, chosen split size and max-quality-samples |
 | Checksum fails after building an index | Run package-dataset again after all release files are finalized |
 | Magnitude list mismatch | Align types, values and errors without inventing pairings |
-| Legacy HDF5 fails validation | Regenerate using the v2 profile; metadata renaming alone is insufficient |
+| Legacy HDF5 fails validation | Regenerate using the v3 profile; metadata renaming alone is insufficient |
 | An instrument response is missing | Preserve counts/unknown units and document it; do not claim calibrated displacement/velocity |
 
 ## Natural-language examples

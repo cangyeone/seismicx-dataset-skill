@@ -1,11 +1,10 @@
 # Standard HDF5 Schema
 
-Source: user-supplied `修订版《测震人工智能数据集规范》行业标准-20260831(2).docx`,
-draft completed 2026-08-31, sections 5-8 and normative appendices A-D.
+Source: 《测震人工智能数据集制作方法》, file dated 2026-12-01, sections 5-8 and normative appendices A-D.
 The cover still says `DB/T XXXXX-XXXX`; do not call it a published, numbered
 industry standard. This supersedes the earlier `数据集标准.docx`.
-Executable profile: `seismicx_standard_hdf5_v2`,
-`standard_revision="2026-08-31-draft"`. Installation does not need the DOCX.
+Executable profile: `seismicx_standard_hdf5_v3`,
+`standard_revision="2026-12-01-draft"`. Installation does not need the DOCX.
 
 ## Hierarchy (section 6.2, figure 2, appendix E)
 
@@ -33,12 +32,17 @@ Executable profile: `seismicx_standard_hdf5_v2`,
           user_defined                 type="label", JSON-string vector
 ```
 
-`information`, `data`, `waveform`, and `label` are fixed group names.
+`information`, `waveform`, and `label` are fixed group names.
 Repeated event/station/channel/trace objects have unique association keys and
 fixed type values. Do not insert extra literal event/station/trace containers:
 that changes the levels in figure 2. Nested data groups are permitted by
-6.2.2; identify ancestors by attributes, not fixed path depth. The writer
-uses a single /data group.
+6.2.3; identify ancestors by attributes, not fixed path depth. The writer
+uses /data by default or --data-group data_001. For a mixed file (5.5),
+use dataset_mode=mixed and sample_mode=continuous or event on each sample.
+These are profile extensions. Keep event_id unique across groups, merge
+station metadata, recount only earthquakes in num_events, recompute label
+totals and package with JSON. The CLI validates and reads mixed files but
+does not automatically merge independent builds.
 
 Section 7.2.3 says identifiers serve associations, not physical information.
 Even when keys resemble dates or network.station.location (suggested in the
@@ -73,8 +77,7 @@ physical units. Record source units and conversion formulas in provenance.
 
 ## A.1: dataset identification
 
-Required: name (string), version (string), license (filename LICENSE),
-md5 (checksum filename).
+Required: name and version (strings). LICENSE and checksums.md5 are separate files.
 
 Optional: processing_time (YYYY-MM-DD), agency/author (string lists),
 num_stations/num_events (int), annotation_types (string list),
@@ -95,7 +98,7 @@ Optional: station_network, station_station, station_location (strings),
 station_channel_list (string list), station_area, station_agency,
 station_remark (strings).
 
-A.2 refers to location codes 00-19 and DB/T 86-2021. Preserve actual codes.
+Without a station code, supply a unique station_id and describe its rule in station_remark. Record the agency in station_agency and system details in station_remark. Choose coordinate precision for the application. A.2 refers to location codes 00-19 and DB/T 86-2021. Preserve actual codes.
 A genuinely blank miniSEED location is represented by -- in this profile,
 and translated to an empty location when querying mseedindex.
 Instrument models, sensor/digitizer IDs, response and epochs belong in
@@ -166,7 +169,10 @@ default); use shorter samples or explicitly increase it.
 
 ## C.1: labels
 
-Each label dataset has type="label". Optional lists: phase_name,
+Each label dataset has type="label". Supply phase_name (empty for no picks).
+Additional numeric vectors: phase_arrival_uncertainty_sec (nonnegative,
+unknown NaN), weight, travel_time_residual_sec (signed), amplitude (same
+unit as waveform), amplitude_period_sec (seconds). Optional lists:
 phase_arrival_time, phase_name_prob, phase_name_snr, polarity_type,
 polarity_clarity, and {phase,polarity}_annotation_method.
 user_defined carries JSON-serialized extensions; the profile stores one JSON
@@ -196,7 +202,7 @@ time_standard.
 Required floats: source_longitude_deg, source_latitude_deg, source_depth_km.
 Required lists: source_magnitude_type (string), source_magnitude (float).
 
-Optional floats: source_origintime_err, source_origintime_ref,
+Optional floats: source_origintime_err (nonnegative, unknown NaN),
 max_azimuthal_gap_deg, station_azimuth_uniformity, min_epicentral_dist_km,
 max_epicentral_dist_km, horizontal_uncertainty_major_km,
 horizontal_uncertainty_minor_km, horizontal_uncertainty_azimuth,
@@ -212,29 +218,33 @@ Optional float lists: source_magnitude_error, source_moment,
 source_fault_plane, source_fault_plane_err.
 
 Magnitude types, values and errors align; preferred type belongs to the list.
-Moment tensor order is [Mrr,Mtt,Mff,Mrt,Mrf,Mtf] or a 3x3 matrix. Fault planes
+Moment tensor order is [Mrr,Mtt,Mff,Mrt,Mrf,Mtf] in N·m. Fault planes
 are [strike,dip,rake] or two such vectors; errors match their shape.
 Event status examples: automatic/manual/rejected/merged.
 
 Use explicit UTC Z. Convert known offsets; do not relabel GPS/TAI or unknown
-timezones as UTC. Extraction requires resolved UTC. A finite
-source_origintime_ref adds relative seconds to source_origintime before
-applying the window. Center event windows on that origin, not on picks,
+timezones as UTC. Extraction requires resolved UTC. For relative times (A.3), document one common reference in the dataset
+description. For JSON input set metadata.time_reference to an explicit UTC
+timestamp. The writer converts numeric origin and pick seconds to UTC.
+Legacy source_origintime_ref is an input offset only. The stored origin
+and extraction center both include it once. Center event windows on that origin, not on picks,
 unless the user requests and documents a different sampling scheme.
 
-## Release files (sections 6.1, 6.3-6.5)
+## Release files (sections 6.1, 6.3-6.6)
 
 Use a dedicated release directory. Required: HDF5, a UTF-8 data-owner-supplied
 LICENSE, and checksums. Continuous releases also require hierarchical UTF-8
 JSON. This writer exports JSON for both modes directly from HDF5:
 each node has attributes and children; label leaves include values;
 waveform/quality leaves contain only shape, dtype and attributes.
-Canonical input JSON is not this release JSON.
+Use seismicx_standard.waveform_index(metadata) to map (event_id, station_id,
+station_channel_id, seg_id) to the HDF5 path. The sidecar also identifies
+LICENSE. Do not infer rights from the filename.
+For explicit metadata-only events under 6.1 use --metadata-only. This
+profile keeps the station and label hierarchy and emits a 5.1 warning.
 
-The draft uses checksums.md5 in 6.5 and md5sum.txt in A.1. Emit identical
-manifests under both names; root md5 references md5sum.txt.
-Lines are <MD5><two spaces><relative filename>. Exclude both manifests to
-avoid recursive self-checksumming. Include all other release files:
+Use checksums.md5 (6.6, E.4). Each line has an MD5 value, two spaces and
+a relative filename. Exclude only the manifest itself. Include all other release files:
 JSON, LICENSE, SQLite, StationXML and run notes when present.
 
 After adding/changing artifacts, run package-dataset to refresh file_size,

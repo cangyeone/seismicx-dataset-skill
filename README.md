@@ -11,8 +11,11 @@ Markdown instructions and run local scripts.
 
 It also answers questions about preparing seismological datasets, choosing a
 dataset mode, organizing labels, interpreting quality flags, and reading data.
-The current implementation follows the supplied **2026-08-31 revision draft**
-of the Specification for Seismological Artificial Intelligence Datasets.
+The current implementation follows the supplied **2026-12-01 revision draft**
+of 《测震人工智能数据集制作方法》. The v3 writer supports named data
+layers (--data-group data_001), documented relative JSON times and C.1
+quality/measurement vectors. Event-only --metadata-only is an explicit
+interpretation of §6.1. See references/standard_hdf5_schema.md for mixed files.
 
 ## Install In Any Agent Tool
 
@@ -175,12 +178,12 @@ A typical run produces:
 - `dataset_index.sqlite`: SQLite index for the HDF5 waveform datasets.
 - A matching `.json` file: metadata and labels exported from the HDF5 hierarchy.
 - `LICENSE`: the data owner's usage terms.
-- `checksums.md5` and `md5sum.txt`: identical manifests covering release files.
+- `checksums.md5`: one manifest covering every other release file.
 
 ## Dataset Standard
 
-The current profile is `seismicx_standard_hdf5_v2`, based on the supplied
-2026-08-31 revision draft. The source document still uses a placeholder
+The current profile is `seismicx_standard_hdf5_v3`, based on the supplied
+2026-12-01 revision draft. The source document still uses a placeholder
 standard number; this is not a claim of certification under a published standard.
 
 Both dataset types use the same HDF5 structure:

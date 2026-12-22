@@ -107,11 +107,24 @@ When a catalog format is not already canonical:
   "phase_arrival_time": "pick_time",
   "phase_name_prob": "score",
   "phase_name_snr": "snr",
+  "phase_arrival_uncertainty_sec": "pick_uncertainty_sec",
+  "weight": "weight",
+  "travel_time_residual_sec": "residual_sec",
+  "amplitude": "amplitude",
+  "amplitude_period_sec": "period_sec",
   "polarity_type": "polarity",
   "polarity_clarity": "clarity",
   "phase_annotation_method": "status"
 }
 ```
+
+For C.1 use seconds for uncertainty, residual and period. Preserve signed
+residuals. Amplitude must use the associated waveform unit. Keep unknown
+uncertainty missing, never substitute zero. For JSON events with relative
+seconds use metadata.time_reference, e.g. "2026-12-01T00:00:00.000000Z".
+Normalize external tables to UTC before importing. Keep source event
+association in pick user_defined.source_event_id when known; a station
+or method alone cannot identify an earthquake.
 
 Values may be a string column name or a list of candidate column names.
 Mappings align fields only. Unit conversions and unfamiliar block grammars

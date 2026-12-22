@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from seismicx_standard import (
-    MAX_STRING_BYTES, STANDARD_REVISION, finalize_channels, json_text, json_value,
+    EXTRA_LABELS, LABEL_NUMERIC, MAX_STRING_BYTES, STANDARD_REVISION, finalize_channels, json_text, json_value,
     set_standard_attrs, validate_hdf5, write_checksums, write_release_sidecars,
 )
 
@@ -38,7 +38,7 @@ MSEEDINDEX_REPO = "https://github.com/EarthScope/mseedindex.git"
 
 DEFAULT_LOCATION = "--"
 CANONICAL_FORMAT = "seismicx_canonical_labels_v1"
-HDF5_FORMAT = "seismicx_standard_hdf5_v2"
+HDF5_FORMAT = "seismicx_standard_hdf5_v3"
 
 WAVEFORM_SUFFIXES = {
     ".mseed",
@@ -114,6 +114,7 @@ LABEL_FIELDS = [
     "phase_arrival_time",
     "phase_name_prob",
     "phase_name_snr",
+    *EXTRA_LABELS,
     "polarity_type",
     "polarity_clarity",
     "phase_annotation_method",
@@ -393,7 +394,7 @@ def normalize_event_dict(raw: Dict[str, Any], mapping: Optional[Dict[str, Any]] 
     }
     if event["source_type"] == "event":
         event["source_type"] = "none"
-    if event["time_standard"] == "UTC" and event_time != "none" and not event_time.endswith("Z"):
+    if event["time_standard"] == "UTC" and "T" in event_time and not event_time.endswith("Z"):
         event["source_origintime"] = clean_time_string(event_time + "Z")
     count = len(event["source_magnitude_type"])
     if len(event["source_magnitude"]) != count:
@@ -454,6 +455,7 @@ def normalize_pick_dict(raw: Dict[str, Any], mapping: Optional[Dict[str, Any]] =
         "phase_name": str(pick_value(raw, "phase_name", mapping, "none") or "none"),
         "phase_arrival_time": clean_time_string(pick_value(raw, "phase_arrival_time", mapping, "none")),
         "phase_name_prob": parse_float(pick_value(raw, "phase_name_prob", mapping)),
+        **{key: parse_float(pick_value(raw, key, mapping)) for key in EXTRA_LABELS},
         "phase_name_snr": parse_float(pick_value(raw, "phase_name_snr", mapping)),
         "polarity_type": str(pick_value(raw, "polarity_type", mapping, "none") or "none"),
         "polarity_clarity": str(pick_value(raw, "polarity_clarity", mapping, "none") or "none"),
@@ -683,7 +685,40 @@ def load_mapping(path: Optional[str]) -> Optional[Dict[str, Any]]:
 def normalize_catalog(path: Path, mapping: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     suffix = path.suffix.lower()
     if suffix in {".json", ".geojson"}:
-        return canonical_from_json(json.loads(path.read_text(encoding="utf-8")), mapping)
+        result = canonical_from_json(json.loads(path.read_text(encoding="utf-8")), mapping)
+        # A.3: normalize documented relative seconds to the writer's UTC profile.
+        reference = (result.get("metadata") or {}).get("time_reference")
+        if reference is None:
+            for event in result["events"]:
+                times = [event["source_origintime"]]
+                times.extend(pick["phase_arrival_time"] for st in event["stations"] for pick in st["picks"])
+                if any(math.isfinite(parse_float(t)) for t in times):
+                    raise ValueError("Numeric catalog times need metadata.time_reference")
+        else:
+            base = clean_time_string(reference)
+            if not base.endswith("Z"):
+                raise ValueError("metadata.time_reference needs an explicit UTC offset")
+            base_time = obspy_utc(base)
+
+            def resolve(record, field):
+                value = record.get(field)
+                if value in (None, "none"):
+                    return
+                seconds = parse_float(value)
+                if math.isfinite(seconds):
+                    record[field] = str(base_time + seconds)
+            for event in result["events"]:
+                if math.isfinite(parse_float(event.get("source_origintime"))):
+                    if event.get("time_standard") not in ("none", "UTC"):
+                        raise ValueError("Convert GPS/TAI to UTC before resolving relative seconds")
+                    if math.isfinite(parse_float(event.get("source_origintime_ref"))):
+                        raise ValueError("Do not combine relative origin seconds with a legacy offset")
+                    resolve(event, "source_origintime")
+                    event["time_standard"] = "UTC"
+                for station in event["stations"]:
+                    for pick in station["picks"]:
+                        resolve(pick, "phase_arrival_time")
+        return result
     if suffix == ".jsonl":
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         return canonical_from_flat_rows(rows, mapping)
@@ -768,7 +803,7 @@ def cmd_convert_waveforms(args: argparse.Namespace) -> None:
     obspy = import_required("obspy", "Install with: python -m pip install obspy")
     read = obspy.read
     if args.merge or args.fill_value.lower() != "none":
-        raise SystemExit("The 2026-08-31 profile preserves gaps and overlaps. Omit --merge and --fill-value; missing data is split, never interpolated.")
+        raise SystemExit("The 2026-12-01 profile preserves gaps and overlaps. Omit --merge and --fill-value; missing data is split, never interpolated.")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     suffixes = None if args.all_files else {x.lower() for x in args.suffixes.split(",") if x.strip()}
@@ -984,8 +1019,7 @@ def init_h5_file(h5: Any, args: argparse.Namespace, mode: str) -> Tuple[Any, Any
             "dataset_mode": mode,
             "name": args.name,
             "version": args.version,
-            "license": "LICENSE",
-            "md5": "md5sum.txt",
+            "waveform_policy": "omitted" if getattr(args, "metadata_only", False) else "included",
             "processing_time": now_utc_date(),
             "agency": listify(args.agency),
             "author": listify(args.author),
@@ -1010,7 +1044,7 @@ def init_h5_file(h5: Any, args: argparse.Namespace, mode: str) -> Tuple[Any, Any
     )
     info = h5.require_group("information")
     set_attrs(info, {"type": "information"})
-    data = h5.require_group("data")
+    data = h5.require_group(args.data_group)
     set_attrs(data, {"type": "data"})
     return info, data
 
@@ -1018,7 +1052,16 @@ def init_h5_file(h5: Any, args: argparse.Namespace, mode: str) -> Tuple[Any, Any
 def sample_attrs_from_event(event: Dict[str, Any]) -> Dict[str, Any]:
     attrs = {field: event.get(field) for field in EVENT_FIELDS}
     attrs["type"] = "event"
-    attrs["user_defined"] = event.get("user_defined", {})
+    attrs["user_defined"] = dict(event.get("user_defined") or {})
+    # Resolve the August catalog offset once in the output, as in waveform cuts.
+    if math.isfinite(parse_float(attrs["source_origintime"])):
+        raise ValueError("Numeric origin needs a documented metadata.time_reference")
+    offset = parse_float(attrs.pop("source_origintime_ref", None))
+    if math.isfinite(offset):
+        if attrs["time_standard"] != "UTC" or attrs["source_origintime"] in (None, "none"):
+            raise ValueError("Legacy origin offset requires an explicit UTC origin")
+        attrs["source_origintime"] = str(obspy_utc(attrs["source_origintime"]) + offset)
+        attrs["user_defined"]["legacy_origin_offset_seconds"] = offset
     return attrs
 
 
@@ -1142,7 +1185,9 @@ def write_label_group(station_group: Any, picks: Sequence[Dict[str, Any]]) -> No
         if field in label:
             del label[field]
         values = [pick.get(field) for pick in picks]
-        if field in {"phase_name_prob", "phase_name_snr"}:
+        if field == "phase_arrival_time" and any(math.isfinite(parse_float(v)) for v in values):
+            raise ValueError("Numeric arrivals need a documented metadata.time_reference")
+        if field in LABEL_NUMERIC:
             data = np.asarray([parse_float(x) for x in values], dtype="float64")
             ds = label.create_dataset(field, data=data)
         else:
@@ -1435,7 +1480,8 @@ def attach_continuous_labels(h5: Any, catalog: Dict[str, Any]) -> None:
         for station in event.get("stations", []):
             for pick in station.get("picks", []):
                 pick = dict(pick)
-                pick["user_defined"] = dict(pick.get("user_defined") or {}, source_event_id=event["event_id"])
+                pick["user_defined"] = dict(pick.get("user_defined") or {})
+                pick["user_defined"].setdefault("source_event_id", event["event_id"])
                 if pick.get("phase_arrival_time", "none") == "none":
                     raise ValueError("Continuous labels need explicit UTC arrival times")
                 time = str(pick["phase_arrival_time"])
@@ -1447,7 +1493,7 @@ def attach_continuous_labels(h5: Any, catalog: Dict[str, Any]) -> None:
                 key = (station["station_network"], station["station_station"], normalize_location(station["station_location"]))
                 by_station[key].append((obspy_utc(time), pick))
     counter = Counter()
-    for sample in h5["data"].values():
+    for sample in next(g for g in h5.values() if g.attrs.get("type") == "data").values():
         window = json.loads(sample.attrs["user_defined"])
         for station in sample.values():
             key = (station.attrs["station_network"], station.attrs["station_station"], normalize_location(station.attrs["station_location"]))
@@ -1462,6 +1508,13 @@ def cmd_make_hdf5(args: argparse.Namespace) -> None:
     output = Path(args.output).resolve()
     if output.exists() and not args.overwrite:
         raise SystemExit(f"Output exists: {output}; choose a new path or use --overwrite")
+    if args.data_group in {"", ".", "..", "information"} or "/" in args.data_group or "\x00" in args.data_group:
+        raise SystemExit("--data-group requires one non-reserved HDF5 group name")
+    if args.hdf5_mode == "event":
+        if args.metadata_only and (args.waveform_input or args.mseed_index_db or args.trace_quality):
+            raise SystemExit("--metadata-only excludes waveform inputs and --trace-quality")
+        if not (args.metadata_only or args.waveform_input or args.mseed_index_db):
+            raise SystemExit("Provide waveform input or explicitly select --metadata-only")
     if args.hdf5_mode == "event" and (args.event_window_before < 0 or args.event_window_after <= 0):
         raise SystemExit("Event window durations must be nonnegative, with after > 0")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -1737,6 +1790,7 @@ def print_sample(index: int, item: Dict[str, Any]) -> None:
 
 def add_common_hdf5_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output", required=True)
+    parser.add_argument("--data-group", default="data", help="Section 6.2.3 group name, e.g. data_001")
     parser.add_argument("--name", default="SeismicX dataset")
     parser.add_argument("--version", default="0.1.0")
     parser.add_argument("--agency", default="none")
@@ -1812,6 +1866,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     event = mode_sub.add_parser("event")
     add_common_hdf5_args(event)
+    event.add_argument("--metadata-only", action="store_true", help="Explicitly omit waveform records under draft 6.1")
     event.add_argument("--catalog", required=True)
     event.add_argument("--station-csv", default=None)
     event.add_argument("--mapping", default=None)

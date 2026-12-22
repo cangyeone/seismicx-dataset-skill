@@ -25,7 +25,7 @@ python scripts/seismicx_dataset.py convert-waveforms \
 ```
 
 Use `--obspy-format FORMAT` only when ObsPy cannot infer the format.
-The supplied 2026-08-31 draft forbids interpolation or zero filling of missing
+The supplied 2026-12-01 draft forbids interpolation or zero filling of missing
 waveforms. Masked/nonfinite samples are split into uninterrupted segments;
 overlapping records are retained. --merge and non-none --fill-value are rejected
 by this profile. Keep original archives and document any separate scientific

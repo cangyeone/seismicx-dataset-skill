@@ -5,8 +5,8 @@ description: Build and validate seismological AI datasets, or answer questions a
 
 # SeismicX Dataset
 
-Produce datasets and explain dataset-making using the 2026-08-31 revision draft
-of the seismological AI dataset specification. Its cover still says
+Produce datasets and explain dataset-making using the 2026-12-01 revision draft
+of 《测震人工智能数据集制作方法》. Its cover still says
 DB/T XXXXX-XXXX; do not describe it as a published, numbered industry standard.
 
 ## Questions or execution
@@ -72,7 +72,7 @@ python scripts/seismicx_dataset.py make-hdf5 event \
 ```
 
 Replace counts with verified physical units. Extract from the resolved UTC
-source_origintime plus source_origintime_ref when present, using explicit
+source_origintime (resolve legacy input offsets once), using explicit
 windows. Do not derive waveform cuts from pick arrivals unless the user
 requests and documents a different sampling scheme. Picks remain labels.
 Optional --station-csv supplements missing station metadata.
@@ -91,9 +91,26 @@ windows without changing waveform cuts. Both modes support --trace-quality
 for an optional full-channel quality timeline; see the schema reference for
 alignment and memory limits. No calibration detector is included.
 
+## December draft decisions
+
+- For mixed D.1/D.2 requests, build each mode separately in dedicated directories.
+  Section 5.5 permits coexistence. For a single file follow the mixed profile
+  in the schema reference. The CLI writes one mode per invocation.
+- Section 5.1 lists waveforms, while 6.1 permits omission. Only for an explicit
+  request for event metadata and labels, use make-hdf5 event --metadata-only
+  with --catalog, --output and a license. Report the caveat. Never enable this
+  to bypass failed waveform extraction.
+- Resolve relative JSON origin and arrival seconds against a single documented
+  metadata.time_reference (UTC). Keep the reference in the dataset description.
+  Preserve uncertainty, weight, residual, amplitude and period per C.1.
+- Use a single checksums.md5 and independent LICENSE. Rebuild older releases
+  from sources in a new directory. Do not relabel them as v3.
+
 ## HDF5 invariants
 
-- Fixed groups: information, data, waveform, label. Repeated layers use
+- Fixed groups: information, waveform, label. Use --data-group data_001
+  or the default data. Section 6.2.3 permits nested and multiple data layers.
+  Repeated layers use
   type=event/station/channel/trace. Use one hierarchy for both modes.
 - Event sample attributes follow D.2; continuous sample attributes follow D.1.
   Continuous windows must not acquire fictitious earthquake origins or magnitudes.

@@ -51,7 +51,7 @@ be split by hour, day, or another fixed interval.
 - Keep the EarthScope `mseedindex` source under `assets/mseedindex`; build
   products are ignored by git.
 - Keep both modes on the same hierarchy and standard field names, using
-  D.1 continuous or D.2 event sample attributes from the 2026-08-31 draft.
+  D.1 continuous or D.2 event sample attributes from the 2026-12-01 draft.
 - Preserve gaps as separate segments and overlaps as original records.
   Never interpolate missing data or count trace_quality as a waveform.
 - Supply a data-owner LICENSE, export hierarchical JSON and refresh all

@@ -335,3 +335,88 @@ def test_validator_quality_grid_and_channel_bounds(tmp_path, inputs, problem):
     assert not report["valid"]
     needle = "bounds" if problem == "channel-bounds" else "aligned sampling grid"
     assert any(needle in error for error in report["errors"]), report
+
+
+def test_december_release_and_index(tmp_path, inputs):
+    from seismicx_standard import waveform_index
+    _, catalog = inputs
+    obj = json.loads(catalog.read_text())
+    obj["metadata"] = {"time_reference": "2026-01-01T00:00:00Z"}
+    event = obj["events"][0]
+    event["source_origintime"] = 0
+    fields = dict(weight=0.5, phase_arrival_uncertainty_sec=0.02, travel_time_residual_sec=-0.4,
+                  amplitude=8.0, amplitude_period_sec=2.)
+    event["stations"][0]["picks"][0].update(fields, phase_arrival_time=0.7)
+    catalog.write_text(json.dumps(obj))
+    output = make(tmp_path, inputs, "event", "--data-group", "data_001")
+    metadata = json.loads(output.with_suffix(".json").read_text())
+    index = waveform_index(metadata)
+    assert len(index) == 4
+    assert not (output.parent / "md5sum.txt").exists()
+    assert metadata["license_file"]["path"] == "LICENSE"
+    with h5py.File(output, "r+") as h5:
+        assert h5.attrs["standard_revision"] == "2026-12-01-draft"
+        assert not {"license", "md5"}.intersection(h5.attrs)
+        ds = h5[index[("catalog/uri/1", "XX.TEST.--", "BHZ", 0)]]
+        assert ds.name.startswith("/data_001/")
+        station = ds.parent.parent.parent
+        assert "source_origintime_ref" not in station.parent.attrs
+        label = station["label"]
+        assert label["phase_arrival_time"].asstr()[0] == "2026-01-01T00:00:00.700000Z"
+        for key, value in fields.items():
+            assert label[key][0] == value
+            assert np.isnan(label[key][1])
+        label["phase_arrival_uncertainty_sec"][0] = -1
+        ds.parent.attrs["start_time"] = "2025-12-31T23:59:59Z"
+    errors = validate_hdf5(output)["errors"]
+    assert any("negative uncertainty" in e for e in errors)
+    assert any("channel bounds" in e for e in errors)
+
+
+def test_explicit_waveform_omission(tmp_path, inputs):
+    raw, catalog = inputs
+    output = tmp_path / "labels/test.h5"
+    args = ["make-hdf5", "event", "--catalog", str(catalog), "--output", str(output),
+            "--license-text", "Synthetic test records only."]
+    with pytest.raises(SystemExit, match="metadata-only"):
+        sx.main(args)
+    with pytest.raises(SystemExit, match="excludes"):
+        sx.main(args + ["--metadata-only", "--waveform-input", str(raw)])
+    sx.main(args + ["--metadata-only"])
+    result = validate_hdf5(output, release=True)
+    assert result["valid"] and any("6.1" in w for w in result["warnings"])
+    assert not list(sx.iter_standard_waveform_datasets(output))
+
+
+def test_mixed_sample_modes(tmp_path, inputs):
+    event = make(tmp_path, inputs, "event")
+    continuous = make(tmp_path, inputs, "continuous", "--data-group", "data_002")
+    with h5py.File(event, "r+") as h5, h5py.File(continuous) as other:
+        h5.attrs["dataset_mode"] = "mixed"
+        other.copy("data_002", h5)
+        for name, mode in [("data", "event"), ("data_002", "continuous")]:
+            for sample in h5[name].values():
+                sample.attrs["sample_mode"] = mode
+    sx.main(["package-dataset", "--h5", str(event)])
+    assert validate_hdf5(event, release=True)["valid"]
+    event.with_suffix(".json").unlink()
+    assert any("JSON sidecar" in e for e in validate_hdf5(event, release=True)["errors"])
+
+
+def test_relative_picks_require_reference(tmp_path, inputs):
+    _, catalog = inputs
+    obj = json.loads(catalog.read_text())
+    obj["events"][0]["stations"][0]["picks"][0]["phase_arrival_time"] = 0
+    catalog.write_text(json.dumps(obj))
+    with pytest.raises(ValueError, match="time_reference"):
+        sx.normalize_catalog(catalog)
+
+
+def test_custom_continuous_group_and_review_association(tmp_path, inputs):
+    _, catalog = inputs
+    obj = json.loads(catalog.read_text())
+    obj["events"][0]["stations"][0]["picks"][0]["user_defined"]["source_event_id"] = "other"
+    catalog.write_text(json.dumps(obj))
+    output = make(tmp_path, inputs, "continuous", "--catalog", str(catalog), "--data-group", "train")
+    item = sx.SeismicXHDF5Dataset(str(output))[0]
+    assert json.loads(item["labels"]["user_defined"][0])["source_event_id"] == "other"

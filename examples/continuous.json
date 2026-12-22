@@ -1,0 +1,24 @@
+{
+  "mode": "continuous",
+  "name": "Demo_continuous",
+  "work": "work/continuous",
+  "database": "work/waveform.sqlite",
+  "release": "release/continuous",
+  "waveforms": "input/waveforms",
+  "stations": "input/stations.csv",
+  "license": "input/DEMO_LICENSE.txt",
+  "unit": "counts",
+  "convert": false,
+  "quality": true,
+  "split": "hour",
+  "windows": [
+    {
+      "network": "XX",
+      "station": "TEST",
+      "location": "00",
+      "channel": "BH?",
+      "starttime": "2026-12-01T00:00:00Z",
+      "endtime": "2026-12-01T00:01:29.990000Z"
+    }
+  ]
+}

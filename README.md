@@ -2,6 +2,22 @@
 
 # SeismicX Dataset Skill
 
+## 离线运行（无需调用模型）
+
+[中文详细说明](OFFLINE.md) · [下载离线包](https://github.com/cangyeone/seismicx-dataset-skill/releases/tag/offline-v1.0.0) · [事件配置](examples/event.json) · [连续配置](examples/continuous.json)
+
+Apple 芯片 Mac 下载 **SeismicX_Offline_Mac_arm64.zip**，完整解压后双击「启动示例.command」。
+Linux 请按说明在同平台准备依赖和编译环境。GitHub 的 Source code 不含 Python 运行环境。
+在已配好依赖并编译 mseedindex 的源码目录运行：
+
+```bash
+python -I demo.py
+python -I run.py --help
+```
+
+生产任务由 `run.py` 按 00–08 执行，可分步续跑。大量波形通过 EarthScope mseedindex 建库后查询。
+The standalone pipeline runs locally without an AI service. See [offline setup](OFFLINE.md).
+
 SeismicX Dataset Skill helps an AI coding agent build standardized
 seismological AI datasets from waveform files, miniSEED archives, earthquake
 catalogs, phase-pick annotations, and continuous waveform directories.

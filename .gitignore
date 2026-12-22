@@ -31,3 +31,7 @@ assets/mseedindex/**/*.exe
 *.miniseed
 md5sum.txt
 checksums.md5
+/demo_runs/
+/examples/work/
+/examples/release/
+/wheels/

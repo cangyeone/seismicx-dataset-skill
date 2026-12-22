@@ -1,0 +1,16 @@
+{
+  "mode": "event",
+  "name": "Demo_event",
+  "work": "work/event",
+  "database": "work/waveform.sqlite",
+  "release": "release/event",
+  "waveforms": "input/waveforms",
+  "stations": "input/stations.csv",
+  "license": "input/DEMO_LICENSE.txt",
+  "unit": "counts",
+  "convert": false,
+  "quality": true,
+  "catalog": "input/events.json",
+  "before": 10,
+  "after": 30
+}

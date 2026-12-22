@@ -1,0 +1,43 @@
+{
+  "events": [
+    {
+      "event_id": "e001",
+      "source_longitude_deg": 100.1,
+      "source_latitude_deg": 30.1,
+      "source_depth_km": 8.0,
+      "source_type": "eq",
+      "source_origintime": "2026-12-01T00:01:00Z",
+      "source_magnitude_type": [
+        "Ml"
+      ],
+      "source_magnitude": [
+        1.2
+      ],
+      "stations": [
+        {
+          "network": "XX",
+          "station": "TEST",
+          "location": "00",
+          "station_longitude_deg": 100,
+          "station_latitude_deg": 30,
+          "station_elevation_m": 10,
+          "station_depth_m": 0,
+          "station_channel_list": [
+            "BHZ",
+            "BHN",
+            "BHE"
+          ],
+          "picks": [
+            {
+              "phase_name": "P",
+              "phase_arrival_time": "2026-12-01T00:01:02.350000Z",
+              "phase_name_prob": 0.95,
+              "phase_arrival_uncertainty_sec": 0.02,
+              "phase_annotation_method": "automatic_demo"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 # mseedindex Workflow
 
-This skill bundles EarthScope `mseedindex` source under `assets/mseedindex`.
+This skill bundles [EarthScope mseedindex](https://github.com/EarthScope/mseedindex)
+source under `assets/mseedindex`.
 The helper script can clone it again if the directory is missing and can build
 it on the current user environment.
 
@@ -36,8 +37,7 @@ preprocessing; format conversion alone does not establish physical units.
 ```bash
 python scripts/seismicx_dataset.py index-mseed \
   --input mseed \
-  --db waveform.sqlite \
-  --reset
+  --db waveform.sqlite
 ```
 
 Internally this runs:
@@ -46,7 +46,11 @@ Internally this runs:
 assets/mseedindex/mseedindex -sqlite waveform.sqlite @file-list.txt
 ```
 
-Use `--keep-paths` to pass `-kp` when paths should be stored as provided.
+Use absolute paths by default. Use `--keep-paths` to pass `-kp` when paths
+should be stored as provided. Reuse an existing index for unchanged files.
+For additions, index just the new files into the same database. If paths
+have moved or files were removed, build and verify a new database before
+switching. The --reset option removes the existing database.
 
 ## Query and read from a miniSEED index
 
@@ -64,6 +68,12 @@ python scripts/seismicx_dataset.py query-mseed \
 
 The query command uses the `tsindex` table created by EarthScope mseedindex,
 then reads matching files with ObsPy and trims the returned stream.
+Omit --output to preview coverage. --preview controls printed rows only,
+while --limit restricts the actual selection and can truncate a cut.
+The current reader opens matching files in full, so size batches for memory
+and avoid broad wildcard queries across a long archive.
+For event extracts supply --mseed-index-db directly. For continuous extracts
+stage time-windowed miniSEED first and use --waveform-input on that subset.
 
 ## Dataset production order
 

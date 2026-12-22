@@ -43,13 +43,33 @@ scientific recommendations.
 6. Use scripts/seismicx_dataset.py for deterministic work. Check subcommand
    --help when parameters are uncertain.
 
-## Waveforms and labels
+## Large waveform archives: query the waveform database first
+
+For large archives or repeated waveform cuts, use
+[EarthScope mseedindex](https://github.com/EarthScope/mseedindex) and its
+SQLite tsindex table. Reuse a current waveform.sqlite if available. Never
+rescan the archive for each station or event. The database locates source
+files, so keep the miniSEED files accessible at their indexed paths.
+dataset_index.sqlite is a different index for finished HDF5 samples.
+
+Index existing miniSEED directly. Convert only other formats. Update the
+index with new files, reserving --reset for intentional rebuilds because
+it deletes the existing database.
 
 ```bash
 python scripts/seismicx_dataset.py check-deps
 python scripts/seismicx_dataset.py install-mseedindex
 python scripts/seismicx_dataset.py convert-waveforms --input RAW_DIR --output-dir work/mseed --strict
-python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite --reset
+python scripts/seismicx_dataset.py index-mseed --input work/mseed --db work/waveform.sqlite
+mkdir -p work/selected
+python scripts/seismicx_dataset.py query-mseed --db work/waveform.sqlite \
+  --network SC --station L0997 --location 00 --channel 'BH?' \
+  --starttime 2026-12-01T00:00:00Z --endtime 2026-12-01T00:01:00Z \
+  --output work/selected/window.mseed
+```
+## Labels
+
+```bash
 python scripts/seismicx_dataset.py normalize-labels --input CATALOG --output work/labels.canonical.json
 ```
 
@@ -61,6 +81,12 @@ mini_data/data/label/annotations_mini_two_hours.json is a reference for
 years/days/events/stations/picks, not the only accepted catalog shape.
 
 ## Event dataset
+
+Pass --mseed-index-db directly for bulk event cuts. Use --waveform-input
+only for small local tests or preselected files. Check one representative
+network, station, location, channel and UTC window before a batch. Use
+--location=-- for a blank location. If no rows match, verify codes, time
+coverage and index freshness before retrying. Do not silently scan all files.
 
 ```bash
 python scripts/seismicx_dataset.py make-hdf5 event \
@@ -79,9 +105,15 @@ Optional --station-csv supplements missing station metadata.
 
 ## Continuous dataset
 
+For a large source archive, first use query-mseed as above to extract
+bounded station/time batches. Write each batch to its own staging directory,
+e.g. work/selected, then pass only the selected miniSEED files to the
+continuous writer. It accepts a directory, not --mseed-index-db. Avoid
+duplicate boundary samples when adjacent cuts share an inclusive endpoint.
+
 ```bash
 python scripts/seismicx_dataset.py make-hdf5 continuous \
-  --waveform-input work/mseed --station-csv stations.csv \
+  --waveform-input work/selected --station-csv stations.csv \
   --output release/continuous/seismicx_continuous.h5 \
   --license-file DATA_LICENSE --unit counts --split-interval hour
 ```

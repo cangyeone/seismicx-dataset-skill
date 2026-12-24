@@ -131,11 +131,10 @@ Source file references are stored in user_defined.
 
 End-time attributes are optional; readers derive missing ends from start,
 length and sample_rate. Numeric timestamps remain numeric during indexing.
-For numeric relative seconds, declare an ISO UTC time_reference inside
-user_defined on the trace, channel or an ancestor; the nearest declaration
-supplies the reference for index queries. Without it, this profile's reader
-interprets numeric timestamps as Unix seconds. Keep channel and segment time
-coordinates consistent and document the convention before ingesting data.
+For numeric relative seconds document the common zero in the dataset description.
+Pass --time-reference with that UTC instant to build-hdf5-index or an unindexed
+example-dataloader. Do not infer Unix seconds. Existing user_defined.time_reference
+is accepted on read only. Keep segment, channel and quality clocks consistent.
 
 Flags: D = unknown QC state; R = raw/no QC; Q = QC applied; M = metadata adjusted
 without changing time-series values. Preserve supplied flags. Passing a
@@ -154,6 +153,9 @@ Required attributes: type="trace", trace_quality="trace_quality",
 sample_rate (float), start_time (string or float).
 Optional: end_time (string or float), user_defined (JSON string).
 
+Within each sample/station/channel the only allowed quality dataset is
+trace_quality, a sibling of all numbered segments, with no seg_id. Its length
+is round((last_sample - first_sample) * sample_rate) + 1, not the sum of lengths.
 The regular sample grid spans the whole channel including absent waveform
 positions. Codes: 1 = missing/discontinuous, 2 = overlap, 3 = calibration
 signal. Other codes are user-defined. The built-in detector uses 0 for

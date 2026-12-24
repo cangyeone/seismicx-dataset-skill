@@ -23,7 +23,7 @@ TRACE_REQUIRED = {
     "type": "str", "seg_id": "int", "unit": "str", "sample_rate": "float", "seg_start_time": "time",
 }
 EVENT_REQUIRED = {
-    "type": "str", "event_id": "str", "source_type": "str", "source_origintime": "str",
+    "type": "str", "event_id": "str", "source_type": "str", "source_origintime": "time",
     "time_standard": "str", "source_longitude_deg": "float", "source_latitude_deg": "float",
     "source_depth_km": "float", "source_magnitude_type": "list", "source_magnitude": "list",
 }
@@ -108,7 +108,11 @@ def waveform_datasets(channel):
 def epoch(value):
     from obspy import UTCDateTime
     if isinstance(value, numbers.Real):
+        if not math.isfinite(value):
+            raise ValueError("Nonfinite time")
         return float(value)
+    if not str(value).endswith(("Z", "+00:00")):
+        raise ValueError(f"Expected explicit UTC or relative seconds: {value}")
     return float(UTCDateTime(str(value)).timestamp)
 
 
@@ -388,13 +392,13 @@ def validate_hdf5(path, release=False):
                         moment = np.asarray(obj.attrs.get("source_moment", []))
                         if moment.size and moment.shape != (6,):
                             error(obj, "source_moment must contain six components in Mrr,Mtt,Mff,Mrt,Mrf,Mtf order")
-                        origin = str(obj.attrs.get("source_origintime", "none"))
+                        origin = obj.attrs.get("source_origintime", "none")
                         if origin != "none":
                             try:
                                 epoch(origin)
                             except Exception:
                                 error(obj, "invalid source_origintime")
-                            if obj.attrs.get("time_standard") == "UTC" and not (origin.endswith("Z") or origin.endswith("+00:00")):
+                            if isinstance(origin, str) and obj.attrs.get("time_standard") == "UTC" and not (origin.endswith("Z") or origin.endswith("+00:00")):
                                 error(obj, "UTC source_origintime must explicitly include Z or +00:00")
                 elif kind == "station":
                     check_attrs(obj, STATION_REQUIRED)
@@ -415,6 +419,17 @@ def validate_hdf5(path, release=False):
                     if obj.parent.attrs.get("type") != "waveform":
                         error(obj, "channel must be under waveform")
                     traces = waveform_datasets(obj)
+                    quality_names = [name for name, child in obj.items() if "trace_quality" in child.attrs]
+                    if quality_names and (quality_names != ["trace_quality"] or not traces):
+                        error(obj, "expected one trace_quality for a nonempty channel")
+                    if "trace_quality" in obj and not quality_names:
+                        error(obj, "reserved trace_quality name requires quality attributes")
+                    clocks = {isinstance(child.attrs[key], numbers.Real)
+                              for child in [obj, *obj.values()]
+                              for key in ("start_time", "end_time", "seg_start_time", "seg_end_time")
+                              if key in child.attrs and child.attrs[key] != "none"}
+                    if len(clocks) > 1:
+                        error(obj, "mixed relative and UTC channel times")
                     if obj.attrs.get("num_of_seg") != len(traces):
                         error(obj, "num_of_seg disagrees with waveform segment count")
                     ordered = sorted(traces, key=lambda ds: epoch(ds.attrs.get("seg_start_time", 0)))
@@ -455,6 +470,8 @@ def validate_hdf5(path, release=False):
                             if abs(epoch(obj.attrs[end_key]) - expected) > max(1e-6, 1e-3 / sr):
                                 error(obj, "end time disagrees with length/sample_rate")
                     if quality:
+                        if any(key in obj.attrs for key in ("seg_id", "seg_start_time", "seg_end_time")):
+                            error(obj, "trace_quality must not have segment attributes")
                         if obj.name.rsplit("/", 1)[-1] != "trace_quality" or obj.attrs["trace_quality"] != "trace_quality":
                             error(obj, "quality sequence must be named trace_quality")
                         if obj.dtype.kind not in "iu":
@@ -462,15 +479,33 @@ def validate_hdf5(path, release=False):
                         if math.isfinite(sr) and sr > 0:
                             traces = waveform_datasets(obj.parent)
                             quality_start = epoch(obj.attrs["start_time"])
+                            for field in ("start_time", "end_time"):
+                                value = obj.attrs.get(field, "none")
+                                bound = obj.parent.attrs.get(field, "none")
+                                if value != "none" and bound != "none" and epoch(value) != epoch(bound):
+                                    error(obj, f"quality {field} must equal channel {field}")
                             quality_end = quality_start + (len(obj) - 1) / sr
                             channel_end_value = obj.parent.attrs.get("end_time", "none")
                             channel_end = max(segment_end(ds) for ds in traces) if channel_end_value == "none" else epoch(channel_end_value)
                             if abs(quality_start - epoch(obj.parent.attrs["start_time"])) > 1e-6 or abs(quality_end - channel_end) > max(1e-6, 1e-3 / sr):
                                 error(obj, "quality timeline must cover the whole channel")
+                            spans = []
                             for ds in traces:
                                 offset = (epoch(ds.attrs["seg_start_time"]) - quality_start) * sr
                                 if float(ds.attrs["sample_rate"]) != sr or abs(offset - round(offset)) > 1e-3:
                                     error(obj, "quality timeline and waveform segments need one aligned sampling grid")
+                                spans.append((round(offset), round(offset) + len(ds)))
+                            if spans and max(stop for _, stop in spans) != len(obj):
+                                error(obj, "quality length disagrees with channel grid")
+                            for left in range(0, len(obj), 1000000):
+                                codes = obj[left:left + 1000000]
+                                count = np.zeros(len(codes), dtype="uint32")
+                                for start, stop in spans:
+                                    if stop > left and start < left + len(codes):
+                                        count[max(0, start-left):stop-left] += 1
+                                if np.any((codes == 1) != (count == 0)) or np.any((codes == 2) != (count > 1)):
+                                    error(obj, "quality gap/overlap codes disagree with segment coverage")
+                                    break
                     else:
                         trace_count[0] += 1
                         for offset in range(0, len(obj), 1000000):
@@ -498,6 +533,9 @@ def validate_hdf5(path, release=False):
                                 phase_counts[phase] = phase_counts.get(phase, 0) + 1
                     elif obj.parent.attrs.get("type") != "label" or obj.ndim != 1:
                         error(obj, "label must be a 1-D dataset under label group")
+                    elif obj.name.endswith("/phase_arrival_time") and obj.dtype.kind == "f":
+                        if np.isinf(obj[()]).any():
+                            error(obj, "infinite relative arrival time")
                     elif obj.name.rsplit("/", 1)[-1] in LABEL_NUMERIC:
                         if obj.dtype != np.dtype("float64"):
                             error(obj, "numeric labels must be float64")
@@ -513,6 +551,8 @@ def validate_hdf5(path, release=False):
                         error(obj, "text labels must use UTF-8 strings")
                     else:
                         for value in obj.asstr()[()]:
+                            if obj.name.endswith("/phase_arrival_time") and value != "none":
+                                epoch(value)
                             if len(value.encode("utf-8")) > MAX_STRING_BYTES:
                                 error(obj, "label exceeds UTF-8 string limit")
                             if obj.name.endswith("_annotation_method") and value != "none" and not value.startswith(("manual_", "automatic_")):

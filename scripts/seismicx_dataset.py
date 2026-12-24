@@ -889,7 +889,7 @@ def query_tsindex_rows(db_path: str, network: str, station: str, location: str, 
         wildcard_to_sql(station),
         "" if location == DEFAULT_LOCATION else wildcard_to_sql(location),
         wildcard_to_sql(channel),
-        sql_time(starttime),
+        sql_time(starttime).removesuffix(".000000"),
         sql_time(endtime),
     ]
     if limit:
@@ -1343,6 +1343,16 @@ def cmd_make_hdf5_continuous(args: argparse.Namespace) -> None:
         h5.attrs["num_stations"] = len(station_ids)
         h5.attrs["num_events"] = 0
         finalize_channels(h5, args.trace_quality, args.max_quality_samples)
+        # Calendar buckets only group records. Name each sample by its first observation.
+        for bucket in list(data_group):
+            sample = data_group[bucket]
+            channels = [ch for station in sample.values() for ch in station["waveform"].values()]
+            first = min(ch.attrs["start_time"] for ch in channels)
+            last = max(ch.attrs["end_time"] for ch in channels)
+            sample_id = "cont_" + first.replace("-", "").replace(":", "")
+            set_attrs(sample, continuous_sample_attrs(sample_id, first, last))
+            if bucket != sample_id:
+                data_group.move(bucket, sample_id)
         if args.catalog:
             attach_continuous_labels(h5, normalize_catalog(Path(args.catalog), load_mapping(args.mapping)))
     write_release_sidecars(output)
@@ -1362,7 +1372,7 @@ def cmd_make_hdf5_event(args: argparse.Namespace) -> None:
     with h5py.File(output, "w") as h5:
         info, data_group = init_h5_file(h5, args, "event")
         provenance = json.loads(h5.attrs["user_defined"])
-        provenance["catalog_metadata"] = catalog.get("metadata", {})
+        provenance["catalog_metadata"] = {k: v for k, v in catalog.get("metadata", {}).items() if k != "time_reference"}
         set_attrs(h5, {"user_defined": provenance})
         for event in catalog.get("events", []):
             event_id = str(event.get("event_id") or stable_event_id(event.get("source_origintime"), event.get("source_latitude_deg"), event.get("source_longitude_deg"), "event"))
@@ -1382,6 +1392,12 @@ def cmd_make_hdf5_event(args: argparse.Namespace) -> None:
                     if current is None or (isinstance(current, str) and current == "none") or (isinstance(current, float) and math.isnan(current)):
                         station[key] = value
                 station["picks"] = [normalize_pick_dict(p) for p in raw_picks if isinstance(p, dict)]
+                for pick in station["picks"]:
+                    arrival = pick["phase_arrival_time"]
+                    if arrival != "none" and not arrival.endswith("Z"):
+                        if event["time_standard"] != "UTC" or "T" not in arrival:
+                            raise ValueError("Resolve arrival timezone or supply metadata.time_reference")
+                        pick["phase_arrival_time"] = clean_time_string(arrival + "Z")
                 sid = station["station_id"]
                 if sid in seen_stations:
                     raise ValueError(f"Duplicate station {sid} in {event_id}; combine its pick lists before writing")
@@ -1571,23 +1587,27 @@ def iter_hdf5_files(value: str) -> List[Path]:
     return sorted(Path(x).resolve() for x in glob.glob(value))
 
 
-def indexed_time(value: Any, obj: Any) -> float:
+def indexed_time(value: Any, obj: Any, reference=None) -> float:
     if isinstance(value, numbers.Real):
-        # Relative seconds use the nearest declared reference; otherwise numeric time is Unix seconds.
+        # A.3: external documentation defines zero. Accept legacy metadata on read.
         parent = obj
         while True:
             metadata = json.loads(parent.attrs.get("user_defined", "{}"))
-            reference = metadata.get("time_reference") if isinstance(metadata, dict) else None
-            if reference is not None:
-                return float(obspy_utc(reference).timestamp) + float(value)
+            legacy = metadata.get("time_reference") if isinstance(metadata, dict) else None
+            if legacy is not None:
+                if reference is not None and clean_time_string(reference) != clean_time_string(legacy):
+                    raise ValueError("Conflicting time references")
+                reference = legacy
             if parent.name == "/":
                 break
             parent = parent.parent
-        return float(value)
+        if reference is None or not clean_time_string(reference).endswith("Z"):
+            raise ValueError(f"{obj.name}: relative seconds require --time-reference (documented UTC zero)")
+        return float((obspy_utc(clean_time_string(reference)) + float(value)).timestamp)
     return float(obspy_utc(value).timestamp)
 
 
-def iter_standard_waveform_datasets(h5_file: Path) -> Iterator[Dict[str, Any]]:
+def iter_standard_waveform_datasets(h5_file: Path, time_reference=None) -> Iterator[Dict[str, Any]]:
     h5py = import_required("h5py", "Install with: python -m pip install h5py")
     with h5py.File(h5_file, "r") as h5:
         datasets: List[Tuple[str, Any]] = []
@@ -1605,14 +1625,13 @@ def iter_standard_waveform_datasets(h5_file: Path) -> Iterator[Dict[str, Any]]:
             start = ds.attrs.get("seg_start_time", ds.attrs.get("starttime", "none"))
             end = ds.attrs.get("seg_end_time", ds.attrs.get("endtime", "none"))
             sample_rate = parse_float(ds.attrs.get("sample_rate", ds.attrs.get("sampling_rate")))
-            try:
-                start_epoch = indexed_time(start, ds)
-                end_epoch = (start_epoch + (len(ds) - 1) / sample_rate) if end == "none" else indexed_time(end, ds)
-            except Exception:
-                start_epoch = math.nan
-                end_epoch = math.nan
-            if end == "none" and math.isfinite(end_epoch):
-                end = str(obspy_utc(end_epoch))
+            start_epoch = indexed_time(start, ds, time_reference)
+            if end == "none":
+                duration = (len(ds) - 1) / sample_rate
+                end_epoch = start_epoch + duration
+                end = float(start) + duration if isinstance(start, numbers.Real) else str(obspy_utc(end_epoch))
+            else:
+                end_epoch = indexed_time(end, ds, time_reference)
             yield {
                 "h5_file": str(h5_file.resolve()),
                 "dataset_path": "/" + name,
@@ -1672,7 +1691,7 @@ def cmd_build_hdf5_index(args: argparse.Namespace) -> None:
         conn.close()
         raise SystemExit("No HDF5 files matched")
     for h5_file in h5_files:
-        rows = list(iter_standard_waveform_datasets(h5_file))
+        rows = list(iter_standard_waveform_datasets(h5_file, args.time_reference))
         cur.execute("DELETE FROM waveform_segments WHERE h5_file = ?", (str(h5_file.resolve()),))
         cur.executemany(
             """
@@ -1721,7 +1740,8 @@ def cmd_query_hdf5_index(args: argparse.Namespace) -> None:
 class SeismicXHDF5Dataset:
     """Minimal dataset object compatible with torch.utils.data.DataLoader."""
 
-    def __init__(self, h5: str, index_db: Optional[str] = None):
+    def __init__(self, h5: str, index_db: Optional[str] = None, *, by_channel=True, time_reference=None):
+        self.by_channel = by_channel
         self.h5_input = h5
         self.index_db = index_db
         if index_db:
@@ -1734,36 +1754,59 @@ class SeismicXHDF5Dataset:
         else:
             self.items = []
             for h5_file in iter_hdf5_files(h5):
-                self.items.extend(iter_standard_waveform_datasets(h5_file))
+                self.items.extend(iter_standard_waveform_datasets(h5_file, time_reference))
+        if by_channel:
+            groups = defaultdict(list)
+            for row in self.items:
+                groups[(row["h5_file"], row["dataset_path"].rsplit("/", 1)[0])].append(row)
+            self.items = list(groups.values())
 
     def __len__(self) -> int:
         return len(self.items)
 
     def __getitem__(self, index: int) -> Dict[str, Any]:
         h5py = import_required("h5py", "Install with: python -m pip install h5py")
-        item = dict(self.items[index])
+        rows = self.items[index] if self.by_channel else [self.items[index]]
+        item = dict(rows[0])
         with h5py.File(item["h5_file"], "r") as h5:
             ds = h5[item["dataset_path"]]
-            waveform = ds[()]
-            attrs = {k: ds.attrs[k] for k in ds.attrs.keys()}
-            item["waveform"] = waveform
-            item["attrs"] = attrs
+            channel = ds.parent
+            if self.by_channel:
+                item = {key: item[key] for key in ("h5_file", "sample_id", "station_id", "network", "station", "location", "channel")}
+                item.update(dataset_path=channel.name, attrs=dict(channel.attrs),
+                            starttime=channel.attrs["start_time"], endtime=channel.attrs.get("end_time", "none"),
+                            start_epoch=min(row["start_epoch"] for row in rows),
+                            end_epoch=max(row["end_epoch"] for row in rows))
+                if item["endtime"] == "none":
+                    item["endtime"] = max(rows, key=lambda row: row["end_epoch"])["endtime"]
             station_group = ds.parent.parent.parent
             item["station_attrs"] = dict(station_group.attrs)
             item["sample_attrs"] = dict(station_group.parent.attrs)
             if "label" in station_group:
                 item["labels"] = {key: value.asstr()[()].tolist() if h5py.check_string_dtype(value.dtype)
                                   else value[()].tolist() for key, value in station_group["label"].items()}
-            if "trace_quality" in ds.parent:
-                quality = ds.parent["trace_quality"]
+            quality = channel.get("trace_quality")
+            if quality is not None:
                 item["trace_quality"] = quality[()]
                 item["trace_quality_attrs"] = dict(quality.attrs)
-                item["trace_quality_offset"] = round((indexed_time(ds.attrs["seg_start_time"], ds) - indexed_time(quality.attrs["start_time"], quality)) * float(quality.attrs["sample_rate"]))
+            segments = []
+            for row in rows:
+                trace = h5[row["dataset_path"]]
+                segment = dict(row, waveform=trace[()], attrs=dict(trace.attrs))
+                if quality is not None:
+                    start, zero = trace.attrs["seg_start_time"], quality.attrs["start_time"]
+                    delta = float(start) - float(zero) if isinstance(start, numbers.Real) else obspy_utc(start) - obspy_utc(zero)
+                    segment["trace_quality_offset"] = round(delta * float(quality.attrs["sample_rate"]))
+                segments.append(segment)
+            if self.by_channel:
+                item["segments"] = sorted(segments, key=lambda seg: seg["attrs"]["seg_id"])
+            else:
+                item.update(segments[0])
         return item
 
 
 def cmd_example_dataloader(args: argparse.Namespace) -> None:
-    dataset = SeismicXHDF5Dataset(args.h5, args.index_db)
+    dataset = SeismicXHDF5Dataset(args.h5, args.index_db, by_channel=not args.by_segment, time_reference=args.time_reference)
     print(f"[OK] dataset samples={len(dataset)}")
     if args.use_torch:
         torch = import_required("torch", "Install with: python -m pip install torch")
@@ -1779,6 +1822,11 @@ def cmd_example_dataloader(args: argparse.Namespace) -> None:
 
 
 def print_sample(index: int, item: Dict[str, Any]) -> None:
+    if "segments" in item:
+        print(f"sample={index} station={item['station_id']} channel={item['channel']} "
+              f"time={item['starttime']}..{item['endtime']} segments={len(item['segments'])} "
+              f"trace_quality={len(item.get('trace_quality', []))} points")
+        return
     waveform = item.get("waveform")
     shape = getattr(waveform, "shape", None)
     print(
@@ -1899,6 +1947,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_package_dataset)
 
     p = sub.add_parser("build-hdf5-index")
+    p.add_argument("--time-reference", help="Documented UTC zero for relative seconds")
     p.add_argument("--h5", required=True)
     p.add_argument("--db", required=True)
     p.add_argument("--reset", action="store_true")
@@ -1918,6 +1967,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_query_hdf5_index)
 
     p = sub.add_parser("example-dataloader")
+    p.add_argument("--time-reference", help="Documented UTC zero for relative seconds without an index")
+    p.add_argument("--by-segment", action="store_true", help="Legacy segment view")
     p.add_argument("--h5", required=True)
     p.add_argument("--index-db", default=None)
     p.add_argument("--n-samples", type=int, default=3)

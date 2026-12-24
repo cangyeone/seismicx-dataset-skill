@@ -160,7 +160,17 @@ alignment and memory limits. No calibration detector is included.
   missing numbers as null. Do not invent metadata to silence warnings.
 - Missing waveforms are separate uninterrupted segments, never interpolated
   or zero-filled. Keep overlapping original records; sort seg_id from zero.
-- Optional trace_quality is unsegmented and excluded from waveform counts/indexes.
+- §8.2 / A.3–A.4: when enabled, write and return exactly one trace_quality per
+  sample/station/channel, alongside all its segments, never per segment. Use
+  the earliest first sample through the latest last sample inclusive. Count
+  gaps once and overlaps once on that grid. Exclude it from num_of_seg and
+  waveform indexes. Read item["segments"] with item["trace_quality"].
+- Continuous hour/day boundaries group samples only. Start and stop each
+  component at its own first and last observed points, never at the requested
+  bounds or another component's bounds. Flag only internal gaps.
+- Use UTC with six fractional digits and Z for output. For relative HDF5
+  seconds supply the documented common UTC zero via --time-reference when
+  indexing. Never infer Unix time or add a reference field to new HDF5 files.
 - Preserve every annotation source and review result as aligned label vectors.
   Use manual_{person_or_agency} or automatic_{method}; unknown method is none.
 - Quality identification must not modify original data or automatically delete

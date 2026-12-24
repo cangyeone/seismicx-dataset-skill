@@ -112,9 +112,10 @@ CLI does not automatically assign training splits.
 ## How do I read it with a dataloader?
 
 Build the HDF5 SQLite index, then run example-dataloader (optionally with
---use-torch). SeismicXHDF5Dataset yields one segment with waveform, trace attrs,
+--use-torch). SeismicXHDF5Dataset yields one channel with ordered segments,
 station/sample attrs and all station labels. If quality exists, it returns
-the full trace_quality timeline plus the segment's offset into it. It does
+one full trace_quality timeline and each segment's trace_quality_offset.
+For the old segment view use by_channel=False or --by-segment. It does
 not automatically align three components, crop station labels to a segment,
 resample, pad batches, or create model targets. Model-specific collation must
 make those choices explicitly while preserving validity masks.

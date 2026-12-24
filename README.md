@@ -4,10 +4,10 @@
 
 ## 离线运行（无需调用模型）
 
-[中文详细说明](OFFLINE.md) · [下载离线包](https://github.com/cangyeone/seismicx-dataset-skill/releases/tag/offline-v1.0.0) · [事件配置](examples/event.json) · [连续配置](examples/continuous.json)
+[中文详细说明](OFFLINE.md) · [下载离线包 v1.0.1](https://github.com/cangyeone/seismicx-dataset-skill/releases/tag/offline-v1.0.1) · [事件配置](examples/event.json) · [连续配置](examples/continuous.json)
 
-Apple 芯片 Mac 下载 **SeismicX_Offline_Mac_arm64.zip**，完整解压后双击「启动示例.command」。
-Linux 请按说明在同平台准备依赖和编译环境。GitHub 的 Source code 不含 Python 运行环境。
+Apple 芯片 Mac 下载 **SeismicX_Offline_Mac_arm64_1.0.1.zip**，完整解压后双击「启动示例.command」。
+Linux 下载 **SeismicX_Offline_Source_1.0.1.zip**，按说明在同平台准备依赖和编译环境。源码包不含 Python 运行环境。
 在已配好依赖并编译 mseedindex 的源码目录运行：
 
 ```bash
@@ -17,6 +17,32 @@ python -I run.py --help
 
 生产任务由 `run.py` 按 00–08 执行，可分步续跑。大量波形通过 EarthScope mseedindex 建库后查询。
 The standalone pipeline runs locally without an AI service. See [offline setup](OFFLINE.md).
+
+### v1.0.1 回读与时间规则
+
+连续数据按小时或天分组，各分量从实际首点开始，到实际末点结束，不在窗头或窗尾补齐。开启 `quality` 后，同一样本、台站、分量的所有波形段共用一条 `trace_quality`，起止时间与该分量一致。内部缺测标 1，重叠标 2，不向波形补零。
+
+默认回读单位从时间片改为分量。以下示例从程序根目录运行，文件路径按实际项目修改。
+
+```python
+import sys
+sys.path.insert(0, "scripts")
+from seismicx_dataset import SeismicXHDF5Dataset
+
+data = SeismicXHDF5Dataset("project/release/continuous/dataset.h5")
+for channel in data:
+    quality = channel.get("trace_quality")
+    for segment in channel["segments"]:
+        waveform = segment["waveform"]
+        if quality is not None:
+            start = segment["trace_quality_offset"]
+            flags = quality[start:start + len(waveform)]
+            print(channel["channel"], len(waveform), len(flags))
+```
+
+旧程序可用 `by_channel=False` 或命令行 `--by-segment` 逐段回读。新数据输出 UTC 时间。已有 HDF5 如果用相对秒，建索引时用 `--time-reference` 指明数据集说明中的 UTC 零点，不再默认按 Unix 秒解释。
+
+## Overview
 
 SeismicX Dataset Skill helps an AI coding agent build standardized
 seismological AI datasets from waveform files, miniSEED archives, earthquake
@@ -347,6 +373,12 @@ python scripts/seismicx_dataset.py example-dataloader --h5 "release/seismicx_*.h
 python scripts/seismicx_dataset.py package-dataset --h5 "release/seismicx_*.h5"
 python scripts/seismicx_dataset.py validate-hdf5 --h5 "release/seismicx_*.h5" --release
 ```
+
+As of v1.0.1 the loader returns one channel per item. Read its ordered
+`segments` and one optional `trace_quality` array spanning the first to last
+observed sample. Use `by_channel=False` or `--by-segment` for the old view.
+For relative timestamps, pass the documented UTC zero via `--time-reference`
+when building the index.
 
 ## Repository Layout
 

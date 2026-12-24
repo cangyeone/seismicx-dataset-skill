@@ -1,13 +1,13 @@
 # 测震人工智能数据集制作程序｜离线操作手册
 
-适用版本 offline-v1.0.0，依据 2026-12-01 修订草案。程序直接读写本地文件，无需 GitHub 登录、模型服务、API 密钥或 DeepSeek Harness。先在小样本上核对时间、台站和单位，再批量制作。
+离线版 v1.0.1，依据 2026-12-01 修订草案。程序直接读写本地文件，无需模型服务。先在小样本上核对时间、台站和单位，再批量制作。
 
 ## 一、下载与安装
 
-[打开发布页](https://github.com/cangyeone/seismicx-dataset-skill/releases/tag/offline-v1.0.0)，在 Assets 中选择文件。
+从 [v1.0.1 发布页](https://github.com/cangyeone/seismicx-dataset-skill/releases/tag/offline-v1.0.1) 选择对应文件。旧版 1.0.0 的回读接口不同。
 
-- Apple 芯片 Mac（建议 macOS 14 及以上）：下载 SeismicX_Offline_Mac_arm64.zip，整包复制到离线机，解压到可写目录。保留 runtime、assets 和 scripts 的相对位置。双击「启动示例.command」即可。若用终端，先进入解压目录，执行下方命令。
-- Linux 服务器：下载 SeismicX_Offline_Source.zip，按第七节提前准备依赖。GitHub 自带的 Source code 也只有源码。不要把 Mac 的 runtime 拷贝到 Linux 上运行。
+- Apple 芯片 Mac（建议 macOS 14 及以上）：下载 SeismicX_Offline_Mac_arm64_1.0.1.zip，整包复制到离线机，解压到可写目录。保留 runtime、assets 和 scripts 的相对位置。双击「启动示例.command」即可。若用终端，先进入解压目录，执行下方命令。
+- Linux 服务器：下载 SeismicX_Offline_Source_1.0.1.zip，按第七节提前准备依赖。GitHub 自带的 Source code 也只有源码。不要把 Mac 的 runtime 拷贝到 Linux 上运行。
 
 以下命令在程序根目录执行。每次新开终端先选好 Python。路径有空格时保留双引号。
 
@@ -83,6 +83,18 @@ project/
 ```
 
 连续模式先查库，把命中窗口写到工作目录的 selected，再用这些小文件制作 HDF5。相邻窗口都含端点，100 Hz 数据上一窗止于 00:00:59.990Z，下一窗可从 00:01:00.000Z 开始。查询会打开匹配的原始文件，长时段多台站任务建议按日期或台站分批，避免内存不足。
+
+## 质量序列与时间（第 8.2 条、表 A.3、A.4、B.1）
+
+设置 quality 为 true 后，每个样本的每个台站分量只有一条 trace_quality，与编号 0、1、2 等波形段并列。它不计入 num_of_seg。各波形段仍单独存放，不补零。
+
+连续数据按小时或天分组，但样本编号使用窗内最早的实际观测时刻。不同分量各自确定首末点。例如 BHN 从 00:02:01.750000 开始，BHZ 从 00:02:03.250000 开始，两条质量序列也分别从这两个时刻开始。不会将 BHZ 向前扩展到 BHN 的起点或整点。
+
+例如 10 Hz 的同一分量有三段各 10 点，起点分别是第 0、5、20 点。质量序列从第 0 点到第 29 点，共 30 点。第 5–9 点重叠，标 2；第 15–19 点缺测，标 1。0 表示只观测一次，3 留给标定信号，程序不自动判定标定。
+
+第 07 步默认按分量回读。Python 使用 item["segments"] 逐段取 waveform，用每段的 trace_quality_offset 定位 item["trace_quality"]。旧代码如需逐段读取，请使用 SeismicXHDF5Dataset(..., by_channel=False)，命令行加 --by-segment。
+
+时间片末点为起点加 (点数−1)/采样率。通道与质量序列同起同止，取最早首点和最晚末点，不外推到请求窗边界。程序输出 UTC，示例 2026-12-01T00:00:00.000000Z。JSON 输入的相对发震时刻和到时需在 metadata.time_reference 给出统一零点，程序换算后写 UTC。参考时刻应记在数据集说明中，不作为新的 HDF5 字段。对已有相对秒 HDF5，建立绝对时间索引时使用 build-hdf5-index --time-reference 2026-12-01T00:00:00Z（请替换为真实零点）。未知零点不能按 Unix 秒处理。
 
 ## 五、分步执行和中断恢复
 

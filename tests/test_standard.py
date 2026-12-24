@@ -81,7 +81,14 @@ def test_release_roundtrip_and_quality(tmp_path, inputs, mode):
         assert "starttime" not in ch["0"].attrs
     db = output.parent / "index.sqlite"
     sx.main(["build-hdf5-index", "--h5", str(output), "--db", str(db)])
-    dataset = sx.SeismicXHDF5Dataset(str(output), str(db))
+    channels = sx.SeismicXHDF5Dataset(str(output), str(db))
+    assert len(channels) == 2
+    vertical = next(item for item in channels if item["channel"] == "BHZ")
+    np.testing.assert_array_equal(vertical["trace_quality"], expected)
+    assert [s["trace_quality_offset"] for s in vertical["segments"]] == [0, 5, 20]
+    assert all("trace_quality" not in s for s in vertical["segments"])
+    assert vertical["trace_quality_attrs"]["end_time"] == vertical["endtime"]
+    dataset = sx.SeismicXHDF5Dataset(str(output), str(db), by_channel=False)
     assert len(dataset) == 4  # trace_quality must never enter the waveform index.
     item = next(dataset[i] for i in range(len(dataset)) if dataset[i]["channel"] == "BHZ")
     assert len(item["trace_quality"]) == 30
@@ -175,7 +182,7 @@ def test_mseedindex_empty_location_event_read(tmp_path, inputs):
     output = tmp_path / "indexed/dataset.h5"
     sx.main(["make-hdf5", "event", "--catalog", str(catalog), "--mseed-index-db", str(db),
              "--output", str(output), "--license-text", "Synthetic test data. CC0-1.0."])
-    assert len(sx.SeismicXHDF5Dataset(str(output))) == 4
+    assert len(sx.SeismicXHDF5Dataset(str(output), by_channel=False)) == 4
     assert validate_hdf5(output, release=True)["valid"]
 
 
@@ -189,7 +196,8 @@ def test_explicit_station_codes_and_relative_origin(tmp_path, inputs):
     catalog.write_text(json.dumps(obj))
     output = make(tmp_path, inputs, "event")
     ds = sx.SeismicXHDF5Dataset(str(output))
-    assert len(ds) == 4
+    assert len(ds) == 2
+    assert ds[0]["sample_attrs"]["source_origintime"] == "2026-01-01T00:00:00.000000Z"
     assert ds[0]["station_id"] == "station/custom/identifier"
     assert ds[0]["network"] == "XX"
     assert np.isnan(ds[0]["labels"]["phase_name_snr"][0])
@@ -204,7 +212,7 @@ def test_hour_boundary_no_lost_or_duplicated_samples(tmp_path):
     output = make(tmp_path, (raw, None), "continuous")
     ds = sx.SeismicXHDF5Dataset(str(output))
     assert len(ds) == 2
-    np.testing.assert_array_equal(np.concatenate([ds[i]["waveform"] for i in range(2)]), values)
+    np.testing.assert_array_equal(np.concatenate([ds[i]["segments"][0]["waveform"] for i in range(2)]), values)
 
 
 def test_nested_data_groups_use_attributes_for_index(tmp_path, inputs):
@@ -214,7 +222,7 @@ def test_nested_data_groups_use_attributes_for_index(tmp_path, inputs):
         h5["data"].create_group("train").attrs["type"] = "data"
         h5.move(f"data/{sample_key}", f"data/train/{sample_key}")
     sx.main(["package-dataset", "--h5", str(output)])
-    ds = sx.SeismicXHDF5Dataset(str(output))
+    ds = sx.SeismicXHDF5Dataset(str(output), by_channel=False)
     assert len(ds) == 4
     assert ds[0]["sample_id"] == "catalog/uri/1"
     assert ds[0]["labels"]["phase_name"] == ["P", "P"]
@@ -268,7 +276,10 @@ def test_index_numeric_time_optional_end_and_channel_identifier(tmp_path, inputs
                 if missing_end:
                     del ds.attrs["seg_end_time"]
     assert validate_hdf5(output)["valid"]
-    rows = list(sx.iter_standard_waveform_datasets(output))
+    if numeric:
+        with pytest.raises(ValueError, match="time-reference"):
+            list(sx.iter_standard_waveform_datasets(output))
+    rows = list(sx.iter_standard_waveform_datasets(output, "1970-01-01T00:00:00Z"))
     t0 = float(UTCDateTime("2026-01-01").timestamp)
     assert len(rows) == 4
     assert all(t0 <= row["start_epoch"] <= row["end_epoch"] <= t0 + 3 for row in rows)
@@ -281,16 +292,18 @@ def test_index_declared_relative_time(tmp_path, inputs):
         sample = next(iter(h5["data"].values()))
         st = next(iter(sample.values()))
         for channel in st["waveform"].values():
-            del channel["trace_quality"]
             channel.attrs["user_defined"] = json.dumps({"time_reference": "2026-01-01T00:00:00Z"})
             for key in ("start_time", "end_time"):
                 channel.attrs[key] = float(UTCDateTime(channel.attrs[key]) - UTCDateTime("2026-01-01"))
+                channel["trace_quality"].attrs[key] = channel.attrs[key]
             for ds in waveform_datasets(channel):
                 for key in ("seg_start_time", "seg_end_time"):
                     ds.attrs[key] = float(UTCDateTime(ds.attrs[key]) - UTCDateTime("2026-01-01"))
     assert validate_hdf5(output)["valid"]
     rows = list(sx.iter_standard_waveform_datasets(output))
     assert all(row["start_epoch"] >= UTCDateTime("2026-01-01").timestamp for row in rows)
+    ch = next(item for item in sx.SeismicXHDF5Dataset(str(output)) if item["channel"] == "BHZ")
+    assert [s["trace_quality_offset"] for s in ch["segments"]] == [0, 5, 20]
 
 
 def test_optional_quality_end_and_annotation_summary(tmp_path, inputs):
@@ -420,3 +433,52 @@ def test_custom_continuous_group_and_review_association(tmp_path, inputs):
     output = make(tmp_path, inputs, "continuous", "--catalog", str(catalog), "--data-group", "train")
     item = sx.SeismicXHDF5Dataset(str(output))[0]
     assert json.loads(item["labels"]["user_defined"][0])["source_event_id"] == "other"
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "gap", "overlap", "segment", "clock"])
+def test_channel_quality_corruption(tmp_path, inputs, fault):
+    output = make(tmp_path, inputs, "continuous")
+    with h5py.File(output, "r+") as h5:
+        sample = next(iter(h5["data"].values()))
+        ch = next(iter(sample.values()))["waveform/BHZ"]
+        q = ch["trace_quality"]
+        if fault == "duplicate":
+            ch["quality_2"] = q
+        elif fault == "segment":
+            q.attrs["seg_id"] = 0
+        elif fault == "clock":
+            q.attrs["start_time"] = 0.
+        else:
+            q[15 if fault == "gap" else 5] = 0
+    assert not validate_hdf5(output)["valid"]
+
+
+def test_exact_second_database_boundary(tmp_path):
+    tr = trace(data=np.arange(11, dtype="int32"))
+    tr.write(str(tmp_path / "exact.mseed"), format="MSEED")
+    db = tmp_path / "index.sqlite"
+    sx.main(["index-mseed", "--input", str(tmp_path), "--db", str(db)])
+    end = tr.stats.endtime
+    rows = sx.query_tsindex_rows(str(db), "XX", "TEST", "--", "BHZ", end, end+1)
+    stream = sx.read_stream_from_tsindex_rows(rows, end, end+1)
+    assert len(stream) == 1 and stream[0].data.tolist() == [10]
+    assert not sx.query_tsindex_rows(str(db), "XX", "TEST", "--", "BHZ", end+.000001, end+1)
+
+
+def test_continuous_observed_bounds_per_component(tmp_path):
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    # Later segment first on disk. The other component starts and ends earlier.
+    for i, tr in enumerate([trace(130.25), trace(123.25), trace(121.75, "BHN")]):
+        tr.write(str(raw / f"{i}.mseed"), format="MSEED")
+    output = make(tmp_path, (raw, None), "continuous")
+    channels = {item["channel"]: item for item in sx.SeismicXHDF5Dataset(str(output))}
+    for code, first, last, n in [("BHZ", 123.25, 131.15, 80), ("BHN", 121.75, 122.65, 10)]:
+        item = channels[code]
+        q = item["trace_quality_attrs"]
+        assert item["sample_id"] == "cont_20260101T000201.750000Z"
+        assert q["start_time"] == item["starttime"] == str(UTCDateTime("2026-01-01") + first)
+        assert q["end_time"] == item["endtime"] == str(UTCDateTime("2026-01-01") + last)
+        assert len(item["trace_quality"]) == n
+        assert item["trace_quality"][0] == item["trace_quality"][-1] == 0
+    np.testing.assert_array_equal(channels["BHZ"]["trace_quality"], [0]*10 + [1]*60 + [0]*10)
